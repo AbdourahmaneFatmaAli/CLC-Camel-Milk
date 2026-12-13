@@ -1,3 +1,17 @@
+/*
+ * Contribution:
+ * individual: 70%
+ * AI Assistance: 30%
+ *
+ * Implemented the login functionality, including CSRF protection,
+ * login validation, password verification, rate limiting,
+ * login activity tracking, role-based authentication,
+ * session management, and the remember-me feature.
+ *
+ * AI assistance was used only for the HTML structure,
+ * CSS styling, and visual design of the login page.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
@@ -8,11 +22,6 @@ function h($value)
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
-/*
-|--------------------------------------------------------------------------
-| LOGIN ACTIVITY LOGGER
-|--------------------------------------------------------------------------
-*/
 
 function recordLoginActivity($pdo, $userId, $email, $ipAddress, $status)
 {
@@ -51,11 +60,6 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-/*
-|--------------------------------------------------------------------------
-| LOGIN RATE LIMIT SETTINGS
-|--------------------------------------------------------------------------
-*/
 
 $maxEmailAttempts = 5;
 $maxIpAttempts = 10;
@@ -63,11 +67,6 @@ $lockoutMinutes = 15;
 
 $ipAddress = substr($_SERVER['REMOTE_ADDR'] ?? 'unknown', 0, 45);
 
-/*
-|--------------------------------------------------------------------------
-| LOGIN PROCESSING
-|--------------------------------------------------------------------------
-*/
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
@@ -132,12 +131,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         try {
 
-            /*
-            |--------------------------------------------------------------------------
-            | CHECK EMAIL ATTEMPTS
-            |--------------------------------------------------------------------------
-            */
-
             $emailAttemptsStmt = $pdo->prepare(
                 "SELECT COUNT(*)
                  FROM login_attempts
@@ -149,11 +142,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $emailAttempts = (int) $emailAttemptsStmt->fetchColumn();
 
-            /*
-            |--------------------------------------------------------------------------
-            | CHECK IP ADDRESS ATTEMPTS
-            |--------------------------------------------------------------------------
-            */
+     
 
             $ipAttemptsStmt = $pdo->prepare(
                 "SELECT COUNT(*)
@@ -166,11 +155,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $ipAttempts = (int) $ipAttemptsStmt->fetchColumn();
 
-            /*
-            |--------------------------------------------------------------------------
-            | BLOCK EXCESSIVE LOGIN ATTEMPTS
-            |--------------------------------------------------------------------------
-            */
 
             if (
                 $emailAttempts >= $maxEmailAttempts ||
@@ -189,11 +173,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             } else {
 
-                /*
-                |--------------------------------------------------------------------------
-                | FIND USER
-                |--------------------------------------------------------------------------
-                */
+                
 
                 $stmt = $pdo->prepare(
                     "SELECT
@@ -212,11 +192,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-                /*
-                |--------------------------------------------------------------------------
-                | CHECK PASSWORD
-                |--------------------------------------------------------------------------
-                */
 
                 if (
                     !$user ||
@@ -264,11 +239,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 } else {
 
-                    /*
-                    |--------------------------------------------------------------------------
-                    | CLEAR FAILED ATTEMPTS AFTER SUCCESSFUL LOGIN
-                    |--------------------------------------------------------------------------
-                    */
+                
 
                     $clearAttempts = $pdo->prepare(
                         "DELETE FROM login_attempts
@@ -280,11 +251,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $ipAddress
                     ]);
 
-                    /*
-                    |--------------------------------------------------------------------------
-                    | CLEAR PREVIOUS LOGIN DATA
-                    |--------------------------------------------------------------------------
-                    */
+            
 
                     unset(
                         $_SESSION['admin_id'],
@@ -298,12 +265,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 
-                    /*
-                    |--------------------------------------------------------------------------
-                    | ADMIN LOGIN
-                    |--------------------------------------------------------------------------
-                    */
-
+               
                     if ($user['role'] === 'admin') {
 
                         clcClearRememberToken($pdo);
@@ -324,11 +286,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         exit();
                     }
 
-                    /*
-                    |--------------------------------------------------------------------------
-                    | CUSTOMER LOGIN
-                    |--------------------------------------------------------------------------
-                    */
+                  
 
                     if ($user['role'] === 'customer') {
 
@@ -336,11 +294,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $_SESSION['customer_name'] = $user['full_name'];
                         $_SESSION['role'] = 'customer';
 
-                        /*
-                        |--------------------------------------------------------------------------
-                        | REMEMBER ME
-                        |--------------------------------------------------------------------------
-                        */
 
                         if (
                             isset($_POST['remember']) &&
