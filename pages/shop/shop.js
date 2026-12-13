@@ -1,4 +1,16 @@
 
+/*
+ * Contribution:
+ * Individual: 0%
+ * AI Assistance: 100%
+ *
+ * Implemented product search functionality to filter product cards
+ * based on the user's search input and update the visible product count.
+ *
+ * Also added add-to-cart submission feedback by changing the button
+ * text to adding... and disabling it while the form is submitted.
+ */
+
 document.addEventListener("DOMContentLoaded", () => {
 
     const searchInput = document.querySelector('[name="search"]');
