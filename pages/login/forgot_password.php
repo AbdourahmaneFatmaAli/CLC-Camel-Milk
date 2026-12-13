@@ -1,3 +1,17 @@
+/*
+ * Contribution:
+ * individual: 50%
+ * AI Assistance: 50%
+ *
+ * Implemented the HTML structure, password reset functionality, including CSRF
+ * protection, email validation, and password reset
+ * email delivery.
+ *
+ * AI assistance was used for the HTML structure, CSS styling,
+ * and request rate limiting, secure
+ * token generation, database operations,.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
