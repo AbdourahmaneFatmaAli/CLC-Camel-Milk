@@ -1,3 +1,18 @@
+/*
+ * Contribution:
+ * individual: 40%
+ * AI Assistance: 60%
+ *
+ * Developed the C.L.C. camel milk shop page, including product
+ * display, database integration, customer and administrator
+ * session handling, cart count, product availability checks,
+ * and event quote request functionality.
+ *
+ * AI assistance contributed to the implementation and refinement
+ * of the PHP functionality, HTML structure, CSS styling,
+ * responsive layout, and JavaScript event quote form interactions.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
@@ -38,11 +53,7 @@ function imageUrl($imagePath)
     );
 }
 
-/*
-|--------------------------------------------------------------------------
-| USER ACCOUNT
-|--------------------------------------------------------------------------
-*/
+
 
 $isAdmin = !empty($_SESSION['admin_id']);
 $isCustomer = !empty($_SESSION['customer_id']);
@@ -79,11 +90,7 @@ if ($isCustomer) {
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| LOAD ACTIVE CLC PRODUCTS
-|--------------------------------------------------------------------------
-*/
+
 
 $adminProducts = [];
 
@@ -111,11 +118,7 @@ try {
 
 }
 
-/*
-|--------------------------------------------------------------------------
-| MATCH MILK SIZES USING DATABASE VOLUME
-|--------------------------------------------------------------------------
-*/
+
 
 $milkProducts = [
     '500ml' => null,
@@ -135,11 +138,7 @@ foreach ($adminProducts as $product) {
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| CART QUANTITY
-|--------------------------------------------------------------------------
-*/
+
 
 $cartCount = 0;
 
@@ -169,11 +168,6 @@ if ($isCustomer) {
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| PRODUCT INFORMATION
-|--------------------------------------------------------------------------
-*/
 
 $productsToDisplay = [
 
