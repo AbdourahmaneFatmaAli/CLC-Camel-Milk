@@ -1,4 +1,15 @@
-<?php
+/*
+
+ * individual: 30%
+ * AI Assistance: 70%
+ *
+ * Implemented the Google OAuth sign-in initiation process,
+ * including credential checks.
+ *
+ * AI assistance supported the implementation and code structure,secure state generation for
+ * CSRF protection, authorization URL construction, and
+ * redirection to Google's authentication service.
+*/<?php
 
 require_once __DIR__ . '/../../includes/session.php';
 require_once __DIR__ . '/../../config/google.php';
