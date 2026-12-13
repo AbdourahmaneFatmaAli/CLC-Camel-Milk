@@ -1,3 +1,21 @@
+/*
+ * CONTRIBUTION DECLARATION
+
+ * - 70% Individual contribution
+ * - 20% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Defined the session security requirements for C.L.C.
+ * - Integrated session management with the database and Remember Me system.
+ * - Reviewed and tested the session handling process.
+ * - Implemented secure session cookie options.
+ *
+ * AI contribution:
+ * - Assisted with configuring secure PHP session settings.
+ * - Assisted with loading the database and Remember Me functions.
+ */
+
+
 <?php
 
 // Prevent PHP from exposing its version in session-related headers.
