@@ -1,8 +1,25 @@
+/*
+ * CONTRIBUTION DECLARATION
+ * - 60% Individual contribution
+ * - 20% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Defined the Remember Me functionality for C.L.C.
+ * - Integrated persistent login with the customer session system.
+ * - Tested the login and logout process.
+ * - Restored customer sessions securely.
+ *
+ * AI contribution:
+ * - Assisted with creating and validating remember-me tokens.
+ * - Helped implement secure cookie settings.
+ * - Assisted with database token storage and verification.
+ * - Assisted with token expiration.
+ */
+
+
+
 <?php
 
-/**
- * Remember Me settings for C.L.C.
- */
 
 const CLC_REMEMBER_COOKIE = 'clc_remember';
 const CLC_REMEMBER_DAYS = 30;
@@ -24,9 +41,6 @@ function clcRememberCookieOptions($expires)
     ];
 }
 
-/**
- * Create a new persistent login token for a customer.
- */
 function clcCreateRememberToken(PDO $pdo, int $userId)
 {
     $selector = bin2hex(random_bytes(12));
@@ -92,9 +106,7 @@ function clcClearRememberToken(PDO $pdo)
     unset($_COOKIE[CLC_REMEMBER_COOKIE]);
 }
 
-/**
- * Restore a customer's login using a valid Remember Me cookie.
- */
+
 function clcRestoreRememberedCustomer(PDO $pdo)
 {
     if (
@@ -164,24 +176,14 @@ function clcRestoreRememberedCustomer(PDO $pdo)
         return;
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | ROTATE TOKEN
-    |--------------------------------------------------------------------------
-    */
-
+   
     $delete = $pdo->prepare(
         "DELETE FROM remember_tokens WHERE selector = ?"
     );
 
     $delete->execute([$selector]);
 
-    /*
-    |--------------------------------------------------------------------------
-    | RESTORE CUSTOMER SESSION
-    |--------------------------------------------------------------------------
-    */
-
+    
     session_regenerate_id(true);
 
     $_SESSION['customer_id'] = (int) $token['user_id'];
@@ -193,11 +195,6 @@ function clcRestoreRememberedCustomer(PDO $pdo)
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | CREATE A NEW REMEMBER TOKEN
-    |--------------------------------------------------------------------------
-    */
 
     clcCreateRememberToken(
         $pdo,
