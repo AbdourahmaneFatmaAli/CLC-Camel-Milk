@@ -1,7 +1,5 @@
 /*
- * CONTRIBUTION DECLARATION
- *
- * Estimated contribution:
+
  * - 40% Individual contribution
  * - 60% AI-assisted contribution
  *
