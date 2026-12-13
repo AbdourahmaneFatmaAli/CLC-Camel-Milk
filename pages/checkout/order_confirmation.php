@@ -1,3 +1,14 @@
+/*
+ * Contribution:
+ * individual: 80%
+ * AI Assistance: 20%
+ *
+ * Developed the order confirmation page to retrieve and display
+ * customer details, order information, delivery information,
+ * purchased products, payment status, and order totals.
+ * AI assistance was used for code review, css styling
+ * 
+ */
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
