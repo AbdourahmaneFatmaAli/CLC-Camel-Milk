@@ -1,3 +1,18 @@
+
+/*
+ * CONTRIBUTION DECLARATION
+ 
+ * Individual contribution:
+ * - Defined the customer access requirements.
+ * - Integrated the access check into the C.L.C. project.
+ * - Reviewed the login redirection process.
+ *
+ * AI contribution:
+ * - Assisted with implementing session checks.
+ * - Helped restrict access to customer-only pages.
+ * - Assisted with error messages and login redirection.
+ */
+
 <?php
 
 require_once __DIR__ . '/session.php';
