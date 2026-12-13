@@ -1,3 +1,19 @@
+/*
+ * CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 80% Individual contribution
+ * - 20% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Developed the PHP, HTML and JavaScript functionality.
+ * - Implemented cart management and product selection.
+ * - Integrated checkout, session handling and database operations.
+ *
+ * AI contribution:
+ * - Assisted with CSS styling.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
