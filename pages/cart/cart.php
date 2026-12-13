@@ -29,11 +29,6 @@ function formatMoney($amount): string
 $isAdmin = !empty($_SESSION['admin_id']);
 $isCustomer = !empty($_SESSION['customer_id']);
 
-/*
-|--------------------------------------------------------------------------
-| HANDLE SELECTED PRODUCTS FOR CHECKOUT
-|--------------------------------------------------------------------------
-*/
 
 if (
     $_SERVER['REQUEST_METHOD'] === 'POST' &&
@@ -86,22 +81,12 @@ if (
     exit;
 }
 
-/*
-|--------------------------------------------------------------------------
-| MESSAGES
-|--------------------------------------------------------------------------
-*/
 
 $successMessage = $_SESSION['cart_success'] ?? '';
 $errorMessage = $_SESSION['cart_error'] ?? '';
 
 unset($_SESSION['cart_success'], $_SESSION['cart_error']);
 
-/*
-|--------------------------------------------------------------------------
-| PRODUCT IMAGE
-|--------------------------------------------------------------------------
-*/
 
 function getProductImageUrl($volumeMl): string
 {
@@ -118,11 +103,7 @@ function getProductImageUrl($volumeMl): string
     return '/~fatma.abdourahmane/clc/assets/' . rawurlencode($imagePath);
 }
 
-/*
-|--------------------------------------------------------------------------
-| CART TOTALS
-|--------------------------------------------------------------------------
-*/
+
 
 $subtotal = 0;
 $totalQuantity = 0;
@@ -898,8 +879,7 @@ foreach ($cartItems as $item) {
                                     </form>
 
 
-                                    <form method="POST" action="cart_action.php"
-                                        onsubmit="return confirm('Remove this product from your cart?');">
+                                    <form method="POST" action="cart_action.php" class="remove-item-form">
 
                                         <input type="hidden" name="action" value="remove">
 
