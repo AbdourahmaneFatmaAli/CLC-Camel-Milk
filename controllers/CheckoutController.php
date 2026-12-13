@@ -1,3 +1,24 @@
+/*
+ * CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 50% Individual contribution
+ * - 50% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Defined the C.L.C. checkout and payment requirements.
+ * - Integrated checkout with the cart, orders and database.
+ * - Selected EtranPay for payments in XOF.
+ * - Reviewed and tested the checkout process.
+ * - implement delivery validation and fee calculations.
+ *
+ * AI contribution:
+ * - Assisted with developing checkout and order management logic.
+ * - Assisted with database transactions and stock management.
+ * - Helped integrate EtranPay payment initialization and verification.
+ * - Assisted with CSRF protection and error handling.
+ */
+
 <?php
 
 require_once __DIR__ . '/../config/db.php';
