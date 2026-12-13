@@ -1,35 +1,57 @@
-# 🎁 Giftly
-### Making Every Gift Feel Special
+# C.L.C. – Coopérative Lait de Chamelle
 
-**Giftly** is an online gift shopping platform designed to make finding and sharing meaningful gifts easier. Customers can explore products, manage their accounts, and complete purchases through a simple shopping experience.
+<p align="center">
+  <img src="https://readme-typing-svg.demolab.com?font=Arial&weight=600&size=25&pause=1200&color=24499B&center=true&vCenter=true&width=600&lines=Fresh+Camel+Milk;From+Our+Community+to+Your+Home;Agadez%2C+Niger" alt="C.L.C. animated introduction" />
+</p>
+
+<p align="center">
+  **Bringing fresh camel milk closer to everyone.**
+</p>
 
 ---
 
-## ✨ Features
+## About C.L.C.
 
-- 🛍️ **Product Shopping** Browse and explore available gifts.
-- 👤 **Customer Accounts** Register, log in, and manage personal profiles.
-- 🛒 **Shopping Cart** Add and manage selected products.
-- 💳 **Checkout** Complete the purchasing process.
-- 🎀 **Gift Discovery** Find suitable gifts for different occasions.
-- 🤖 **AI Gift Assistant** Get assistance with gift recommendations.
-- 📦 **Order Management** Manage customer orders.
-- 🔐 **Admin Dashboard** Manage products, customers, and store activities.
+C.L.C. (Coopérative Lait de Chamelle) is an online shopping platform based in **Agadez, Niger**.
 
-## 🖥️ Technologies Used
+It makes it easier for customers to explore camel milk products, place orders and request milk for special events.
 
-| Technology | Purpose |
+The platform also provides an administration system for managing the cooperative's online activities.
+
+## Features
+
+| Customer | Administrator |
 |---|---|
-| PHP | Backend development |
-| MySQL | Database management |
-| HTML5 | Page structure |
-| CSS3 | Styling and design |
-| JavaScript | Interactive features |
-| Python | AI recommendation functionality |
-| XAMPP | Local development environment |
-| Git & GitHub | Version control |
+| Create an account and log in | Manage customer accounts |
+| Browse camel milk products | Manage products |
+| Add products to the cart | Manage customer orders |
+| Place online orders | Review event requests |
+| Make payments through EtranPay | View dashboard statistics |
+| View order information | Manage store activities |
+| Request event quotations | |
 
-## 🚀 Getting Started
+**Other features:** Google sign-in, password reset, email notifications and responsive design.
+
+## Technologies
+
+<p align="center">
+  <img src="https://img.shields.io/badge/PHP-777BB4?style=for-the-badge&logo=php&logoColor=white" />
+  <img src="https://img.shields.io/badge/MySQL-4479A1?style=for-the-badge&logo=mysql&logoColor=white" />
+  <img src="https://img.shields.io/badge/HTML5-E34F26?style=for-the-badge&logo=html5&logoColor=white" />
+  <img src="https://img.shields.io/badge/CSS3-1572B6?style=for-the-badge&logo=css3&logoColor=white" />
+  <img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black" />
+</p>
+
+- **PHP & MySQL:** Backend and database.
+- **HTML, CSS & JavaScript:** Website design and interaction.
+- **PDO:** Database operations.
+- **PHPMailer:** Email notifications.
+- **EtranPay:** Online payment integration.
+- **Google OAuth 2.0:** Google authentication.
+- **XAMPP:** Local development.
+- **Git & GitHub:** Version control.
+
+## Installation
 
 ### Requirements
 
@@ -37,94 +59,85 @@
 - PHP
 - MySQL
 - Web browser
-- Git (optional)
+- Composer (for PHP dependencies)
 
-### Installation
-
-**1. Clone the repository**
+### 1. Clone the project
 
 ```bash
-git clone https://github.com/raicha2027/Giftly.git
+git clone YOUR_CLC_REPOSITORY_URL
 ```
 
-**2. Move the project**
+### 2. Move the project
 
-Place the Giftly folder inside your XAMPP `htdocs` directory.
+Place the project folder inside your XAMPP `htdocs` directory.
 
-**3. Start XAMPP**
+### 3. Start XAMPP
 
-Start:
-- Apache
-- MySQL
+Start Apache and MySQL.
 
-**4. Set up the database**
+### 4. Create the database
 
-- Open `http://localhost/phpmyadmin`
-- Create a database named `giftly`.
-- Import the `giftly.sql` file.
+1. Open `http://localhost/phpmyadmin`.
+2. Create a database named `lait_de_chamelle`.
+3. Import the project's SQL database file.
 
-**5. Configure the database**
+### 5. Configure the database
 
-Check the database connection settings in the configuration files and update them to match your local MySQL environment.
+Open `config/db.php` and update the connection settings for your local environment.
 
-Do not publish private production credentials.
+### 6. Configure services
 
-**6. Open Giftly**
+Set up your EtranPay and email credentials in their respective configuration files.
 
-Visit:
+Do not upload private credentials to GitHub.
+
+### 7. Open the website
 
 ```text
-http://localhost/Giftly/
+http://localhost/Lait%20de%20chamelle/
 ```
 
-## 🔑 Login Information
-
-### Customer Account
-Register a new customer account through the registration page.
-
-### Administrator Account
-
-For demonstration purposes:
-
-| Field | Demo credentials |
-|---|---|
-| Admin login | Role1@gmail.com |
-| Password | Role1p@ssw@rd |
-
-**Security:** These should be dedicated demonstration credentials, not the real administrator account. Change the temporary password regularly and never commit private credentials.
-
-## 📸 Screenshots
-
-Screenshots of the Giftly homepage, product pages, customer dashboard, checkout, and admin dashboard can be added here.
-
-## 📁 Project Structure
+## Project Structure
 
 ```text
-Giftly/
-├── admin/
-├── assets/
-├── config/
-├── controllers/
-├── database/
-├── gift_agent/
-├── includes/
-├── models/
-├── pages/
-├── giftly.sql
-├── index.php
-└── README.md
+Lait de chamelle/
+│
+├── admin/          # Admin dashboard
+├── assets/         # CSS, JavaScript and images
+├── config/         # Configuration files
+├── controllers/    # Application logic
+├── includes/       # Shared files
+├── models/         # Data-related files
+├── pages/          # Website pages
+├── index.php       # Homepage
+└── README.md       # Project documentation
 ```
 
-## 🎯 Project Goal
+## Security
 
-Giftly aims to provide a convenient and enjoyable online gifting experience by bringing product discovery, shopping, and gift recommendations together in one platform.
+C.L.C. includes:
 
-## 👩‍💻 Contributors
+- Password hashing
+- CSRF protection
+- Secure session handling
+- Role-based access
+- Prepared database queries
+- Input validation
 
-Developed as an academic e-commerce project.
+## Project Purpose
 
-**Repository:** [Giftly on GitHub](https://github.com/raicha2027/Giftly)
+The purpose of C.L.C. is to connect traditional camel milk production with modern technology.
+
+Through this platform, the cooperative aims to improve product accessibility, simplify ordering and support the digital development of local commerce in Agadez.
+
+## Location
+
+**C.L.C. – Coopérative Lait de Chamelle**
+
+Agadez, Niger 🇳🇪
 
 ---
 
-*Giftly — Thoughtful Gifts. Meaningful Moments.* 🎁
+<p align="center">
+  **Fresh Camel Milk. Supporting Our Community.**
+</p>
