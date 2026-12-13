@@ -1,3 +1,24 @@
+/*
+ * CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 55% Individual contribution
+ * - 45% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Defined the shopping cart requirements.
+ * - Integrated cart functionality into the C.L.C. project.
+ * - Reviewed and tested cart operations.
+ * - implement adding, updating and removing cart items.
+
+ * AI contribution:
+ * - Assisted with developing the cart controller.
+ * - Assisted with product stock validation.
+ * - Helped implement database queries and CSRF protection.
+ * - Assisted with customer and administrator session handling.
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../config/db.php';
