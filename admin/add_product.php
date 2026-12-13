@@ -1,4 +1,32 @@
 
+/*
+ * AI DECLARATION
+ *
+ * AI CONTRIBUTION: 30%
+ * INDEPENDENT CONTRIBUTION: 70%
+ *
+ * AI-ASSISTED SECTIONS:
+ * - Suggestions for server-side form validation and input handling.
+ * - Assistance with CSRF protection and secure image upload checks.
+ * - Styling suggestions for the product form, including layout,
+ *   colours, typography and responsive design.
+ * - Debugging assistance and code review.
+ *
+ * INDEPENDENTLY DEVELOPED:
+ * - Definition of the product information required by the C.L.C.
+ *   inventory system.
+ * - Selection of product fields, including volume, price,
+ *   stock, collection date and expiry date.
+ * - Decisions about how products, categories and brands
+ *   should be managed in the application.
+ * - Integration of the page with the C.L.C. database and
+ *   existing admin product management workflow.
+ * - Project requirements, design decisions and testing.
+ *
+
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../includes/session.php';
