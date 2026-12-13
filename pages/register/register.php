@@ -1,3 +1,17 @@
+/*
+ * Contribution:
+ * individual: 95%
+ * AI Assistance: 5%
+ *
+ * Developed the customer registration page, including session
+ * management, CSRF token generation, registration form processing,
+ * account creation through AuthController, error handling,
+ * and redirection after successful registration.
+ *
+ * Also created the complete registration interface, including
+ * the welcome section, AI created C.L.C. branding, form fields, CSS styling,
+ * and responsive layout for different screen sizes.
+ */
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
