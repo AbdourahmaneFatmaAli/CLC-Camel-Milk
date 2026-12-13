@@ -1,3 +1,24 @@
+/*
+ * CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 40% Individual contribution
+ * - 60% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Developed the cart action processing logic.
+ * - Integrated the cart actions with CartController.
+ * - Implemented the success and error message handling.
+ * - Reviewed and tested cart operations.
+ *
+ * AI contribution:
+ * - Assisted with structuring the PHP code.
+ * - Helped implement POST request handling.
+ * - Assisted with session checks and error handling.
+ * - Helped organize the different cart actions.
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
