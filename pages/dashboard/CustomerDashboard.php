@@ -1,3 +1,15 @@
+/*
+ * Contribution:
+ * individual: 55%
+ * AI Assistance: 45%
+ *
+ * Developed the customer dashboard, including customer profile
+ * management, account updates, cart statistics, order history,
+ * AI assistance was used for database query,
+ * responsive design, and debugging.
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
