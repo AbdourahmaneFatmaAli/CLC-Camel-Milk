@@ -1,4 +1,13 @@
-
+/*
+ * Contribution:
+ * individual: 0%
+ * AI Assistance: 100%
+ *
+ * Implemented the logout functionality, including POST request
+ * validation, CSRF token verification, session data clearing,
+ * session cookie expiration, session destruction, and redirection
+ * to the login page.
+ */
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
