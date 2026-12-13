@@ -1,3 +1,7 @@
+
+/*
+*Individual: 100%
+*/
 <?php
 
 require_once __DIR__ . '/includes/session.php';
