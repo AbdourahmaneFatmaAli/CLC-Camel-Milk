@@ -1,7 +1,21 @@
-/* =========================================
-   C.L.C. CUSTOMER DASHBOARD
-   Navy and blue design
-========================================= */
+/*
+ * AI CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 100% AI-assisted contribution
+ * - 0% Independent contribution
+ *
+ * AI contribution:
+ * - Created the dashboard styling and layout.
+ * - Chose and applied the colours, fonts and spacing.
+ * - Styled the header, welcome section, statistics,
+ *   orders, account section and footer.
+ * - Created the tablet and mobile layouts.
+ * - Improved the overall appearance of the dashboard.
+ *
+ * My contribution:
+ * - Reviewed the design and used it in the C.L.C. project.
+ */
 
 :root {
     --navy: #14275d;
@@ -58,9 +72,6 @@ a {
 }
 
 
-/* =========================================
-   HEADER
-========================================= */
 
 .site-header {
     width: 100%;
@@ -176,10 +187,6 @@ a {
     display: none;
 }
 
-
-/* =========================================
-   MAIN CONTENT
-========================================= */
 
 main {
     width: 100%;
