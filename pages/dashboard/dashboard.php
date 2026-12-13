@@ -1,3 +1,15 @@
+/*
+ * Contribution:
+ * individual: 80%
+ * AI Assistance: 20%
+ *
+ * Implemented the admin dashboard functionality, including admin
+ * database statistics, product and customer
+ * counts, order records, event request notifications.
+ * AI assistance was used for the dashboard's visual styling and layout.
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
