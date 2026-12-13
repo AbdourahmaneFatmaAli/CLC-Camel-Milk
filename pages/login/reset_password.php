@@ -1,3 +1,16 @@
+
+ * individual: 65%
+ * AI Assistance: 25%
+ *
+ * Implemented the password reset functionality, including token
+ * validation, CSRF protection, password validation, secure password
+ * hashing, database updates, and invalidation of used reset links
+ * and Remember Me tokens.
+ *
+ * AI assistance was used for the HTML presentation and
+ * CSS styling of the password reset page.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
