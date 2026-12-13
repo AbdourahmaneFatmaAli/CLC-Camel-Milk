@@ -50,11 +50,6 @@ function statusClass($status)
     return strtolower(str_replace('_', '-', (string) $status));
 }
 
-/*
-|--------------------------------------------------------------------------
-| HANDLE STATUS UPDATES
-|--------------------------------------------------------------------------
-*/
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
@@ -155,22 +150,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exit;
 }
 
-/*
-|--------------------------------------------------------------------------
-| NOTIFICATIONS
-|--------------------------------------------------------------------------
-*/
-
 $successMessage = $_SESSION['orders_success'] ?? '';
 $errorMessage = $_SESSION['orders_error'] ?? '';
 
 unset($_SESSION['orders_success'], $_SESSION['orders_error']);
 
-/*
-|--------------------------------------------------------------------------
-| SEARCH AND FILTER
-|--------------------------------------------------------------------------
-*/
+
 
 $search = trim($_GET['search'] ?? '');
 $statusFilter = trim($_GET['status'] ?? '');
@@ -188,11 +173,6 @@ if (!in_array($statusFilter, $allowedStatuses, true)) {
     $statusFilter = '';
 }
 
-/*
-|--------------------------------------------------------------------------
-| FETCH ORDERS
-|--------------------------------------------------------------------------
-*/
 
 $sql = "
     SELECT
@@ -275,11 +255,7 @@ $stmt->execute($params);
 
 $orders = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-/*
-|--------------------------------------------------------------------------
-| SUMMARY STATISTICS
-|--------------------------------------------------------------------------
-*/
+
 
 $totalOrders = count($orders);
 $pendingOrders = 0;
@@ -301,11 +277,7 @@ foreach ($orders as $order) {
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| FETCH ORDER ITEMS
-|--------------------------------------------------------------------------
-*/
+
 
 $orderItems = [];
 
