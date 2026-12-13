@@ -1,3 +1,29 @@
+
+/*
+ * AI DECLARATION
+ *
+ * AI CONTRIBUTION: 35%
+ * INDEPENDENT CONTRIBUTION: 65%
+ *
+ * AI-ASSISTED SECTIONS:
+ * - Suggestions for customer form validation and secure data handling.
+ * - Assistance with CSRF protection and prepared SQL statements.
+ * - Debugging assistance for customer account management.
+ * - Styling suggestions for the customer management interface,
+ *   including the layout, table, forms, buttons and responsive design.
+ *
+ * INDEPENDENTLY DEVELOPED:
+ * - Definition of the customer management requirements for C.L.C.
+ * - Decisions about the customer information administrators can edit.
+ * - Definition of the account activation and deactivation.
+ * - Integration of customer management with the users database.
+ * - Selection of the information displayed in the customer list.
+ * - Application requirements, design decisions and testing.
+ *
+ */
+
+
+
 <?php
 
 require_once __DIR__ . '/../includes/session.php';
