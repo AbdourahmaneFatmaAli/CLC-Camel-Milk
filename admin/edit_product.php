@@ -1,4 +1,29 @@
 
+/*
+ * AI DECLARATION
+ *
+ * AI CONTRIBUTION: 40%
+ * INDEPENDENT CONTRIBUTION: 60%
+ *
+ * AI-ASSISTED SECTIONS:
+ * - Suggestions for server-side validation of edited product information.
+ * - Assistance with CSRF protection and secure database updates.
+ * - Guidance on image upload validation and image file management.
+ * - Debugging assistance and code review.
+ * - Styling suggestions for the product editing interface,
+ *   including form layout, typography, colours and responsive design.
+ *
+ * INDEPENDENTLY DEVELOPED:
+ * - Definition of the product information that administrators
+ *   need to edit in the C.L.C. inventory system.
+ * - Decisions about product fields, categories, brands,
+ *   stock, pricing and product status.
+ * - Definition of how existing product images should be retained
+ *   or replaced.
+ * - Integration with the C.L.C. product database and admin workflow.
+ * - Project requirements, design decisions and testing.
+ */
+
 <?php
 
 require_once __DIR__ . '/../includes/session.php';
@@ -651,7 +676,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
 
                 <div class="field">
-                    <label for="price">Price (GHS) *</label>
+                    <label for="price">Price (FCFA) *</label>
                     <input
                         type="number"
                         id="price"
