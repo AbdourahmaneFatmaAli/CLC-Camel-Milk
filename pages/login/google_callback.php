@@ -1,3 +1,15 @@
+/*
+
+ * individual: 75%
+ * AI Assistance:25%
+ *
+ * Implemented the Google OAuth callback, including authorization
+ * state validation, access token exchange, Google account
+ * verification, customer account creation and linking, AI assisted with database
+ * transactions, account status checks, and secure session
+ * management.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
