@@ -1,4 +1,25 @@
 
+/*
+ * AI CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 65% Independent contribution
+ * - 35% AI-assisted contribution
+ *
+ * Independent contribution:
+ * - Defined the order-management requirements for C.L.C.
+ * - Defined the order and delivery status management workflow.
+ * - Integrated customer, product, payment and delivery information
+ *   with the application's database.
+ * - Established the FCFA currency display and C.L.C. administration design.
+ *
+ * AI-assisted contribution:
+ * - Assistance with PHP validation and CSRF protection.
+ * - Assistance with database query review and debugging.
+ * - Assistance with order search, filtering and summary calculations.
+ * - Assistance with responsive CSS styling and interface improvements.
+ */
+
 <?php
 
 require_once __DIR__ . '/../includes/session.php';
