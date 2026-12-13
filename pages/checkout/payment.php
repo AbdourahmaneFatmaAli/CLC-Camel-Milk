@@ -1,3 +1,14 @@
+/*
+ * Contribution:
+ * individual: 90%
+ * AI Assistance: 10%
+ *
+ * Implemented the payment initiation process by validating
+ * the customer session and order ID, requesting an EtranPay
+ * payment session, redirecting customers to the payment page,
+ * and handling payment initialization errors.
+ * AI assistance was used for code review, and debugging.
+ */
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
