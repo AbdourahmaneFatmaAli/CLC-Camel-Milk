@@ -1,3 +1,26 @@
+
+/*
+ * AI CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 50% Independent contribution
+ * - 50% AI-assisted contribution
+ *
+ * Independent contribution:
+ * - Defined the event quote request management requirements.
+ * - Identified the information administrators need to review.
+ * - Established the request statuses: Pending, Contacted, and Completed.
+ * - Defined the administrator workflow for reviewing and updating requests.
+ * - Integrated the page with the C.L.C. database and administration dashboard.
+ *
+ * AI-assisted contribution:
+ * - Assistance with PHP validation and CSRF protection.
+ * - Assistance with database query review and debugging.
+ * - Assistance with secure output handling.
+ * - Assistance with responsive CSS styling and interface improvements.
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../includes/session.php';
