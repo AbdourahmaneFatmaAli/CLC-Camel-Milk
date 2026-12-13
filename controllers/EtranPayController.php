@@ -1,3 +1,25 @@
+/*
+ * CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 60% Individual contribution
+ * - 30% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Selected and integrated EtranPay as the payment provider.
+ * - Connected the controller to the C.L.C. checkout process.
+ * - Configured the payment requirements for the project.
+ * - Reviewed and tested the payment integration.
+ * - implementED EtranPay API communication.
+ * - Developped authentication and access token handling.
+ *
+ * AI contribution:
+ * - Assisted with creating payment transactions.
+ * - Helped retrieve transaction details.
+ * - Assisted with error handling and secure API requests.
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../config/etranpay.php';
