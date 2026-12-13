@@ -1,3 +1,17 @@
+
+/*
+
+ * individual: 30%
+ * AI Assistance: 70%
+ *
+ * Implemented the PHP functionality for identifying the logged-in
+ * admin or customer, retrieving user information from the database,
+ * and displaying role-based navigation.
+ *
+ * AI assistance was used to create the HTML structure and CSS styling
+ * for the homepage
+ */
+
 <?php
 require_once dirname(__DIR__, 2) . '/includes/session.php';
 require_once dirname(__DIR__, 2) . '/config/db.php';
