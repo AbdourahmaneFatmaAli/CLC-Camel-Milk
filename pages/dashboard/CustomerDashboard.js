@@ -1,4 +1,15 @@
 
+/*
+ * individual: 70%
+ * AI Assistance: 30%
+ *
+ * Implemented the dashboard sidebar interactions,
+ * including opening and closing the mobile navigation menu,
+ * AI assistance was used for closing the sidebar after selecting a navigation link,
+ * and supporting the Escape key to close the menu., code review,
+ * and debugging.
+ */
+
 document.addEventListener("DOMContentLoaded", function () {
 
     const menuToggle = document.getElementById("menuToggle");
