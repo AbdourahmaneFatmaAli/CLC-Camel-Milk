@@ -1,4 +1,12 @@
-
+/*
+ * Contribution:
+ * individual: 0%
+ * AI Assistance: 100%
+ *
+ * AI assistance was used to implement the mobile navigation toggle,
+ * including the menu button's aria-expanded state and the navigation
+ * menu's open and close behavior.
+ */
 document.addEventListener("DOMContentLoaded", function () {
 
     const menuToggle = document.getElementById("menuToggle");
