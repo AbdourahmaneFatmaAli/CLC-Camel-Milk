@@ -1,3 +1,15 @@
+/*
+ * Contribution:
+ * individual: 100%
+ * AI Assistance: 0%
+ *
+ * Created the Privacy Policy page, including the privacy
+ * information sections, customer data collection and usage
+ * explanations, payment information details, data protection
+ * statements, customer rights, and contact information.
+ * Also implemented the page layout, styling, and responsive design.
+ */
+
 <?php
 $pageTitle = 'Privacy Policy | C.L.C.';
 ?>
