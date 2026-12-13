@@ -1,3 +1,13 @@
+/*
+ * Contribution:
+ * individual: 100%
+ *
+ * Created the Terms and Conditions page, including the rules
+ * for product pricing, orders, payments, delivery, cancellation,
+ * product availability, and customer responsibilities.
+ 
+
+
 <?php
 $pageTitle = 'Terms and Conditions | C.L.C.';
 ?>
