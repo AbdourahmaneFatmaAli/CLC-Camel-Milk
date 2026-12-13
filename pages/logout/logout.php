@@ -11,13 +11,28 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 // Verify the CSRF token
 $submitted_token = $_POST['csrf_token'] ?? '';
-$session_token = $_SESSION['csrf_token'] ?? '';
 
-if (
-    $submitted_token === '' ||
-    $session_token === '' ||
-    !hash_equals($session_token, $submitted_token)
-) {
+$valid_tokens = [
+    $_SESSION['csrf_token'] ?? '',
+    $_SESSION['customers_csrf'] ?? '',
+    $_SESSION['orders_csrf'] ?? ''
+];
+
+$is_valid = false;
+
+foreach ($valid_tokens as $token) {
+    if (
+        $submitted_token !== '' &&
+        is_string($token) &&
+        $token !== '' &&
+        hash_equals($token, $submitted_token)
+    ) {
+        $is_valid = true;
+        break;
+    }
+}
+
+if (!$is_valid) {
     http_response_code(403);
     exit('Invalid logout request.');
 }

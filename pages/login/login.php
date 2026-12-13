@@ -3,78 +3,404 @@
 require_once __DIR__ . '/../../includes/session.php';
 require_once __DIR__ . '/../../config/db.php';
 
+function h($value)
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
+
+/*
+|--------------------------------------------------------------------------
+| LOGIN ACTIVITY LOGGER
+|--------------------------------------------------------------------------
+*/
+
+function recordLoginActivity($pdo, $userId, $email, $ipAddress, $status)
+{
+    try {
+        $stmt = $pdo->prepare(
+            "INSERT INTO login_activity
+                (user_id, email, ip_address, status, attempted_at)
+             VALUES (?, ?, ?, ?, NOW())"
+        );
+
+        $stmt->execute([
+            $userId,
+            $email,
+            $ipAddress,
+            $status
+        ]);
+
+    } catch (PDOException $e) {
+        error_log('C.L.C. Login activity error: ' . $e->getMessage());
+    }
+}
+
 $error = '';
 
 $success = $_SESSION['success_message'] ?? '';
 unset($_SESSION['success_message']);
 
+$googleError = $_SESSION['google_error'] ?? '';
+unset($_SESSION['google_error']);
+
+if ($googleError !== '') {
+    $error = $googleError;
+}
+
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+
+/*
+|--------------------------------------------------------------------------
+| LOGIN RATE LIMIT SETTINGS
+|--------------------------------------------------------------------------
+*/
+
+$maxEmailAttempts = 5;
+$maxIpAttempts = 10;
+$lockoutMinutes = 15;
+
+$ipAddress = substr($_SERVER['REMOTE_ADDR'] ?? 'unknown', 0, 45);
+
+/*
+|--------------------------------------------------------------------------
+| LOGIN PROCESSING
+|--------------------------------------------------------------------------
+*/
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
-    $email = strtolower(trim($_POST['email'] ?? ''));
+    $submittedToken = $_POST['csrf_token'] ?? '';
+
+    $email = $_POST['email'] ?? '';
     $password = $_POST['password'] ?? '';
 
-    $stmt = $pdo->prepare(
-        "SELECT user_id, role_id, first_name, last_name,
-                email, password_hash
-         FROM giftly_users
-         WHERE email = ?
-         AND is_active = 1
-         LIMIT 1"
-    );
+    if (!is_string($email)) {
+        $email = '';
+    }
 
-    $stmt->execute([$email]);
-    $user = $stmt->fetch();
+    if (!is_string($password)) {
+        $password = '';
+    }
 
-    if (!$user) {
+    $email = strtolower(trim($email));
 
-        $error = 'Account not found or account is inactive.';
+    if (
+        !is_string($submittedToken) ||
+        !hash_equals($_SESSION['csrf_token'], $submittedToken)
+    ) {
 
-    } elseif (!password_verify($password, $user['password_hash'])) {
+        recordLoginActivity(
+            $pdo,
+            null,
+            $email !== '' ? substr($email, 0, 150) : 'unknown',
+            $ipAddress,
+            'blocked'
+        );
 
-        $error = 'The password does not match this account.';
+        $error = 'Your session has expired. Please refresh the page and try again.';
 
-    } elseif ((int) $user['role_id'] === 2) {
+    } elseif ($email === '' || $password === '') {
 
-        session_regenerate_id(true);
+        recordLoginActivity(
+            $pdo,
+            null,
+            $email !== '' ? substr($email, 0, 150) : 'unknown',
+            $ipAddress,
+            'failed'
+        );
 
-        $_SESSION['admin_id'] = $user['user_id'];
-        $_SESSION['admin_name'] =
-            $user['first_name'] . ' ' . $user['last_name'];
+        $error = 'Please enter your email and password.';
 
-        header('Location: ../dashboard/dashboard.php');
-        exit();
+    } elseif (
+        strlen($email) > 150 ||
+        !filter_var($email, FILTER_VALIDATE_EMAIL)
+    ) {
 
-    } elseif ((int) $user['role_id'] === 1) {
+        recordLoginActivity(
+            $pdo,
+            null,
+            substr($email, 0, 150),
+            $ipAddress,
+            'failed'
+        );
 
-        session_regenerate_id(true);
-
-        $_SESSION['customer_id'] = $user['user_id'];
-        $_SESSION['customer_name'] =
-            $user['first_name'] . ' ' . $user['last_name'];
-
-        header('Location: ../home/home.php');
-        exit();
+        $error = 'Invalid email or password.';
 
     } else {
 
-        $error = 'This account does not have a valid role.';
+        try {
 
+            /*
+            |--------------------------------------------------------------------------
+            | CHECK EMAIL ATTEMPTS
+            |--------------------------------------------------------------------------
+            */
+
+            $emailAttemptsStmt = $pdo->prepare(
+                "SELECT COUNT(*)
+                 FROM login_attempts
+                 WHERE email = ?
+                 AND attempted_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)"
+            );
+
+            $emailAttemptsStmt->execute([$email]);
+
+            $emailAttempts = (int) $emailAttemptsStmt->fetchColumn();
+
+            /*
+            |--------------------------------------------------------------------------
+            | CHECK IP ADDRESS ATTEMPTS
+            |--------------------------------------------------------------------------
+            */
+
+            $ipAttemptsStmt = $pdo->prepare(
+                "SELECT COUNT(*)
+                 FROM login_attempts
+                 WHERE ip_address = ?
+                 AND attempted_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)"
+            );
+
+            $ipAttemptsStmt->execute([$ipAddress]);
+
+            $ipAttempts = (int) $ipAttemptsStmt->fetchColumn();
+
+            /*
+            |--------------------------------------------------------------------------
+            | BLOCK EXCESSIVE LOGIN ATTEMPTS
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                $emailAttempts >= $maxEmailAttempts ||
+                $ipAttempts >= $maxIpAttempts
+            ) {
+
+                recordLoginActivity(
+                    $pdo,
+                    null,
+                    $email,
+                    $ipAddress,
+                    'blocked'
+                );
+
+                $error = 'Too many unsuccessful login attempts. Please wait 15 minutes before trying again.';
+
+            } else {
+
+                /*
+                |--------------------------------------------------------------------------
+                | FIND USER
+                |--------------------------------------------------------------------------
+                */
+
+                $stmt = $pdo->prepare(
+                    "SELECT
+                        user_id,
+                        full_name,
+                        email,
+                        password,
+                        role,
+                        account_status
+                     FROM users
+                     WHERE email = ?
+                     LIMIT 1"
+                );
+
+                $stmt->execute([$email]);
+
+                $user = $stmt->fetch(PDO::FETCH_ASSOC);
+
+                /*
+                |--------------------------------------------------------------------------
+                | CHECK PASSWORD
+                |--------------------------------------------------------------------------
+                */
+
+                if (
+                    !$user ||
+                    !password_verify($password, $user['password'])
+                ) {
+
+                    $recordAttempt = $pdo->prepare(
+                        "INSERT INTO login_attempts
+                            (email, ip_address, attempted_at)
+                         VALUES (?, ?, NOW())"
+                    );
+
+                    $recordAttempt->execute([
+                        $email,
+                        $ipAddress
+                    ]);
+
+                    recordLoginActivity(
+                        $pdo,
+                        $user ? (int) $user['user_id'] : null,
+                        $email,
+                        $ipAddress,
+                        'failed'
+                    );
+
+                    $error = 'Invalid email or password.';
+
+                } elseif (
+                    $user['account_status'] !== 'active' ||
+                    (
+                        $user['role'] !== 'admin' &&
+                        $user['role'] !== 'customer'
+                    )
+                ) {
+
+                    recordLoginActivity(
+                        $pdo,
+                        (int) $user['user_id'],
+                        $email,
+                        $ipAddress,
+                        'failed'
+                    );
+
+                    $error = 'This account cannot be accessed. Please contact C.L.C. support.';
+
+                } else {
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | CLEAR FAILED ATTEMPTS AFTER SUCCESSFUL LOGIN
+                    |--------------------------------------------------------------------------
+                    */
+
+                    $clearAttempts = $pdo->prepare(
+                        "DELETE FROM login_attempts
+                         WHERE email = ? OR ip_address = ?"
+                    );
+
+                    $clearAttempts->execute([
+                        $email,
+                        $ipAddress
+                    ]);
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | CLEAR PREVIOUS LOGIN DATA
+                    |--------------------------------------------------------------------------
+                    */
+
+                    unset(
+                        $_SESSION['admin_id'],
+                        $_SESSION['admin_name'],
+                        $_SESSION['customer_id'],
+                        $_SESSION['customer_name'],
+                        $_SESSION['role']
+                    );
+
+                    session_regenerate_id(true);
+
+                    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | ADMIN LOGIN
+                    |--------------------------------------------------------------------------
+                    */
+
+                    if ($user['role'] === 'admin') {
+
+                        clcClearRememberToken($pdo);
+
+                        $_SESSION['admin_id'] = (int) $user['user_id'];
+                        $_SESSION['admin_name'] = $user['full_name'];
+                        $_SESSION['role'] = 'admin';
+
+                        recordLoginActivity(
+                            $pdo,
+                            (int) $user['user_id'],
+                            $email,
+                            $ipAddress,
+                            'success'
+                        );
+
+                        header('Location: ../dashboard/dashboard.php');
+                        exit();
+                    }
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | CUSTOMER LOGIN
+                    |--------------------------------------------------------------------------
+                    */
+
+                    if ($user['role'] === 'customer') {
+
+                        $_SESSION['customer_id'] = (int) $user['user_id'];
+                        $_SESSION['customer_name'] = $user['full_name'];
+                        $_SESSION['role'] = 'customer';
+
+                        /*
+                        |--------------------------------------------------------------------------
+                        | REMEMBER ME
+                        |--------------------------------------------------------------------------
+                        */
+
+                        if (
+                            isset($_POST['remember']) &&
+                            $_POST['remember'] === 'on'
+                        ) {
+
+                            clcClearRememberToken($pdo);
+
+                            clcCreateRememberToken(
+                                $pdo,
+                                (int) $user['user_id']
+                            );
+
+                        } else {
+
+                            clcClearRememberToken($pdo);
+                        }
+
+                        recordLoginActivity(
+                            $pdo,
+                            (int) $user['user_id'],
+                            $email,
+                            $ipAddress,
+                            'success'
+                        );
+
+                        header('Location: ../home/home.php');
+                        exit();
+                    }
+                }
+            }
+
+        } catch (PDOException $e) {
+
+            error_log('C.L.C. Login error: ' . $e->getMessage());
+
+            $error = 'Something went wrong. Please try again.';
+        }
     }
 }
 
 ?>
 
+
 <!DOCTYPE html>
 <html lang="en">
 
 <head>
-
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>Sign In | Giftly</title>
+    <title>Sign In | C.L.C. Coopérative Lait de Chamelle</title>
 
-    <link rel="stylesheet" href="../../assets/css/style.css?v=9">
+    <link rel="stylesheet" href="../../assets/css/style.css?v=10">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Playfair+Display:wght@500;600;700&display=swap"
+        rel="stylesheet">
 
     <style>
         * {
@@ -91,10 +417,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         body {
             overflow-x: hidden;
-            font-family: 'DM Sans', sans-serif;
+            font-family: "Times New Roman", Times, serif;
         }
-
-        /* MAIN PAGE */
 
         .login-page {
             display: flex;
@@ -104,143 +428,135 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             overflow: hidden;
         }
 
-        /* LEFT BRAND PANEL */
-
         .brand-panel {
             position: relative;
             flex: 0 0 50%;
             width: 50%;
             min-height: 100vh;
-            padding: 30px 45px;
+            padding: 45px;
             overflow: hidden;
-            background: linear-gradient(110deg, #803650, #64263f);
-        }
-
-        .brand-content {
-            position: relative;
-            width: 100%;
-            height: 100%;
-            min-height: calc(100vh - 60px);
+            background:
+                linear-gradient(rgba(35, 24, 15, .42), rgba(35, 24, 15, .62)),
+                url('../../assets/Arabian-Camel-sand-dunes-Sahara-Desert.webp');
+            background-size: cover;
+            background-position: center;
+            background-repeat: no-repeat;
             display: flex;
-            flex-direction: column;
-            align-items: flex-start;
+            align-items: stretch;
         }
 
-        .brand-header {
-            width: 100%;
-            position: relative;
-            z-index: 2;
+        /* BRAND AND LOGO */
+
+        .brand-name {
+            position: absolute;
+            top: 38px;
+            left: 45px;
+            display: flex;
+            align-items: center;
+            gap: 17px;
+            color: white;
+            font-family: 'Playfair Display', Georgia, serif;
+            font-size: 30px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            z-index: 3;
+        }
+
+        .brand-logo-frame {
+            width: 88px;
+            height: 88px;
+            flex: 0 0 88px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 11px;
+            background: rgba(54, 35, 23, .94);
+            border: 1px solid rgba(218, 183, 132, .9);
+            border-radius: 20px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
         }
 
         .brand-logo {
             display: block;
-            width: 185px;
-            max-width: 100%;
-            height: auto;
+            width: 100%;
+            height: 100%;
             object-fit: contain;
-            margin: 0;
-            filter: brightness(0) invert(1);
         }
 
-        /* BRAND MESSAGE */
+        .brand-text {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+
+        .brand-name span {
+            display: block;
+            font-family: Arial, sans-serif;
+            font-size: 10px;
+            letter-spacing: 2px;
+            margin-top: 7px;
+            font-weight: 500;
+        }
+
+        .brand-name small {
+            display: block;
+            font-family: 'Dancing Script', cursive;
+            font-size: 20px;
+            font-weight: 600;
+            letter-spacing: 0;
+            margin-top: 5px;
+            color: #f0d7ad;
+        }
+
+        .brand-content {
+            position: absolute;
+            z-index: 2;
+            left: 45px;
+            right: 45px;
+            bottom: 105px;
+            width: auto;
+            color: white;
+        }
 
         .brand-message {
-            position: relative;
-            z-index: 2;
             width: 100%;
-            max-width: 520px;
-            margin-top: clamp(200px, 10vh, 100px);
-            text-align: left;
+            max-width: 480px;
+            margin: 0;
         }
 
         .small-heading {
             display: block;
-            color: #ead5df;
-            font-size: 10px;
+            color: #f0d7ad;
+            font-size: 11px;
             font-weight: 700;
-            letter-spacing: 3px;
-            margin-bottom: 15px;
+            letter-spacing: 4px;
+            margin-bottom: 18px;
         }
 
         .brand-message h1 {
-            color: #ffffff;
-            font-size: clamp(30px, 3.2vw, 44px);
+            color: #fff;
+            font-size: clamp(38px, 4vw, 56px);
             font-weight: 700;
-            line-height: 1.2;
-            margin: 0 0 16px;
+            line-height: 1.15;
+            margin: 0 0 20px;
         }
 
         .brand-message p {
-            max-width: 420px;
-            color: #f0e2e8;
-            font-size: 14px;
-            line-height: 1.8;
+            max-width: 400px;
+            color: #f4eadb;
+            font-size: 15px;
+            line-height: 1.9;
             margin: 0;
         }
 
-        /* GIFT ILLUSTRATIONS */
-
-        .gift-showcase {
-            position: absolute !important;
-            inset: 0 !important;
-            width: 100% !important;
-            height: 100% !important;
-            overflow: visible !important;
-            background: transparent !important;
-            box-shadow: none !important;
-            pointer-events: none;
+        .brand-bottom {
+            position: absolute;
+            bottom: 45px;
+            left: 45px;
+            color: #f0d7ad;
+            font-size: 12px;
+            letter-spacing: 1px;
         }
-
-        /* WIND CHIMES */
-
-        .windchimes {
-            position: absolute !important;
-            top: -30px !important;
-            right: -150px !important;
-            width: 200% !important;
-            height: 42% !important;
-            max-width: none !important;
-            object-fit: contain !important;
-            object-position: right top !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: transparent !important;
-            border: none !important;
-            box-shadow: none !important;
-        }
-
-        /* GIFT BOXES */
-
-        .gift-boxes {
-            position: absolute !important;
-            right: -200px !important;
-            bottom: -20px !important;
-            width: 100% !important;
-            height: 48% !important;
-            display: flex !important;
-            justify-content: flex-end !important;
-            align-items: flex-end !important;
-            overflow: visible !important;
-            margin: 0 !important;
-            padding: 0 !important;
-        }
-
-        .gift-boxes img {
-            display: block !important;
-            width: 300% !important;
-            max-width: 100% !important;
-            height: 100% !important;
-            object-fit: contain !important;
-            object-position: right bottom !important;
-            transform: none !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: transparent !important;
-            border: none !important;
-            box-shadow: none !important;
-        }
-
-        /* RIGHT LOGIN PANEL */
 
         .form-panel {
             position: relative;
@@ -252,7 +568,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             justify-content: center;
             align-items: center;
             padding: 40px clamp(30px, 5vw, 75px);
-            background: #ffffff;
+            background: #fffdf8;
             overflow-y: auto;
         }
 
@@ -263,7 +579,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .top-label {
-            color: #8a3b55;
+            color: #a36c35;
             font-size: 11px;
             font-weight: 700;
             letter-spacing: 3px;
@@ -271,20 +587,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .form-panel h2 {
-            color: #4f2636;
-            font-family: 'DM Sans', sans-serif;
+            color: #49301d;
+            font-family: "Times New Roman", Times, serif;
             font-size: 34px;
             font-weight: 600;
             margin: 0 0 12px;
         }
 
         .description {
-            color: #88777b;
+            color: #8b7b6b;
             font-size: 14px;
             margin: 0 0 30px;
         }
-
-        /* FORM */
 
         .form-panel form {
             width: 100%;
@@ -299,7 +613,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         .form-group label {
             display: block;
-            color: #563942;
+            color: #59432f;
             font-size: 13px;
             font-weight: 600;
             margin-bottom: 9px;
@@ -309,18 +623,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             display: block;
             width: 100%;
             height: 49px;
-            border: 1px solid #e5d7da;
+            border: 1px solid #e5d9c8;
             border-radius: 7px;
             padding: 0 14px;
             font-family: inherit;
             font-size: 14px;
             outline: none;
-            background: #fffdfd;
+            background: #fff;
         }
 
         .form-panel input:not([type="checkbox"]):focus {
-            border-color: #9b5369;
-            box-shadow: 0 0 0 3px rgba(155, 83, 105, 0.10);
+            border-color: #a36c35;
+            box-shadow: 0 0 0 3px rgba(163, 108, 53, .10);
         }
 
         .password-heading {
@@ -332,7 +646,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         .password-heading a {
-            color: #8a3b55;
+            color: #a36c35;
             font-size: 12px;
             text-decoration: none;
             white-space: nowrap;
@@ -342,13 +656,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             text-decoration: underline;
         }
 
-        /* REMEMBER ME */
-
         .remember {
             display: flex;
             align-items: center;
             gap: 9px;
-            color: #6d5c61;
+            color: #756452;
             font-size: 13px;
             margin: 4px 0 23px;
             cursor: pointer;
@@ -357,10 +669,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .remember input {
             width: 15px;
             height: 15px;
-            accent-color: #762d46;
+            accent-color: #8b5b2d;
         }
-
-        /* SIGN IN BUTTON */
 
         .login-button {
             display: block;
@@ -368,30 +678,73 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             height: 49px;
             border: none;
             border-radius: 7px;
-            background: #762d46;
-            color: #ffffff;
+            background: #81532d;
+            color: #fff;
             font-family: inherit;
             font-size: 15px;
             font-weight: 600;
             cursor: pointer;
-            transition: background 0.2s ease;
+            transition: background .2s ease;
         }
 
         .login-button:hover {
-            background: #572033;
+            background: #5e3b20;
         }
 
-        /* REGISTER LINK */
+        .divider {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            margin: 23px 0;
+            color: #a18e7a;
+            font-size: 12px;
+        }
+
+        .divider::before,
+        .divider::after {
+            content: "";
+            flex: 1;
+            height: 1px;
+            background: #e8dfd2;
+        }
+
+        .google-button {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            width: 100%;
+            height: 49px;
+            border: 1px solid #ded4c5;
+            border-radius: 7px;
+            background: #fff;
+            color: #493d31;
+            font-family: inherit;
+            font-size: 15px;
+            font-weight: 600;
+            text-decoration: none;
+            transition: background .2s ease, border-color .2s ease;
+        }
+
+        .google-button:hover {
+            background: #f8f4ed;
+            border-color: #b9a58d;
+        }
+
+        .google-button img {
+            width: 19px;
+            height: 19px;
+        }
 
         .register-text {
             text-align: center;
             margin-top: 25px;
-            color: #88777b;
+            color: #8b7b6b;
             font-size: 13px;
         }
 
         .register-text a {
-            color: #8a3b55;
+            color: #a36c35;
             font-weight: 600;
             text-decoration: none;
         }
@@ -399,8 +752,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .register-text a:hover {
             text-decoration: underline;
         }
-
-        /* MESSAGES */
 
         .login-error,
         .login-success {
@@ -422,78 +773,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             border: 1px solid #c7e8d0;
         }
 
-        /* FOOTER */
-
         .form-footer {
             width: 100%;
             text-align: center;
             margin-top: 25px;
-            color: #a18e94;
+            color: #a18e7a;
             font-size: 11px;
         }
 
-        /* SHORT DESKTOP SCREENS */
+        /* RESPONSIVE */
 
-        @media (max-height: 750px) and (min-width: 851px) {
-
-            .brand-panel {
-                padding-top: 20px;
-                padding-bottom: 20px;
-            }
-
-            .brand-content {
-                min-height: calc(100vh - 40px);
-            }
-
-            .brand-logo {
-                width: 155px;
-            }
-
-            .brand-message {
-                margin-top: 45px;
-            }
-
-            .brand-message h1 {
-                font-size: 35px;
-                margin-bottom: 10px;
-            }
-
-            .brand-message p {
-                font-size: 13px;
-                line-height: 1.5;
-            }
-
-            .small-heading {
-                margin-bottom: 9px;
-            }
-
-            .windchimes {
-                width: 60% !important;
-                height: 45% !important;
-            }
-
-            .gift-boxes {
-                height: 50% !important;
-            }
-
-            .form-panel {
-                padding-top: 25px;
-                padding-bottom: 25px;
-            }
-
-            .description {
-                margin-bottom: 22px;
-            }
-
-            .form-group {
-                margin-bottom: 17px;
-            }
-        }
-
-        /* TABLET AND MOBILE */
-
-        @media (max-width: 850px) {
-
+        @media(max-width:850px) {
             .login-page {
                 flex-direction: column;
                 min-height: 100vh;
@@ -503,39 +793,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             .brand-panel {
                 flex: none;
                 width: 100%;
-                min-height: 440px;
-                height: 440px;
-                padding: 28px 30px;
+                min-height: 380px;
+                height: 380px;
+                padding: 30px;
+                background-position: center 55%;
+            }
+
+            .brand-name {
+                top: 25px;
+                left: 30px;
+                font-size: 29px;
+            }
+
+            .brand-logo-frame {
+                width: 76px;
+                height: 76px;
+                flex-basis: 76px;
+                border-radius: 17px;
+                padding: 9px;
             }
 
             .brand-content {
-                min-height: 100%;
-            }
-
-            .brand-logo {
-                width: 155px;
-            }
-
-            .brand-message {
-                margin-top: 38px;
+                left: 30px;
+                right: 30px;
+                bottom: 75px;
             }
 
             .brand-message h1 {
-                font-size: 34px;
+                font-size: 38px;
             }
 
-            .windchimes {
-                top: 10px !important;
-                right: -10px !important;
-                width: 55% !important;
-                height: 45% !important;
-            }
-
-            .gift-boxes {
-                right: -10px !important;
-                bottom: 0 !important;
-                width: 65% !important;
-                height: 50% !important;
+            .brand-bottom {
+                bottom: 22px;
+                left: 30px;
             }
 
             .form-panel {
@@ -551,43 +841,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        @media (max-width: 450px) {
-
+        @media(max-width:450px) {
             .brand-panel {
-                min-height: 400px;
-                height: 400px;
+                min-height: 340px;
+                height: 340px;
                 padding: 25px 22px;
             }
 
-            .brand-logo {
-                width: 140px;
+            .brand-name {
+                top: 23px;
+                left: 22px;
+                font-size: 25px;
+                gap: 12px;
             }
 
-            .brand-message {
-                margin-top: 35px;
+            .brand-logo-frame {
+                width: 65px;
+                height: 65px;
+                flex-basis: 65px;
+                padding: 8px;
+                border-radius: 15px;
+            }
+
+            .brand-name span {
+                font-size: 8px;
+                letter-spacing: 1.3px;
+            }
+
+            .brand-name small {
+                font-size: 17px;
+            }
+
+            .brand-content {
+                left: 22px;
+                right: 22px;
+                bottom: 65px;
             }
 
             .brand-message h1 {
-                font-size: 29px;
+                font-size: 32px;
             }
 
             .brand-message p {
-                font-size: 12px;
+                font-size: 13px;
                 max-width: 310px;
             }
 
-            .windchimes {
-                top: 10px !important;
-                right: -8px !important;
-                width: 52% !important;
-                height: 42% !important;
-            }
-
-            .gift-boxes {
-                right: -8px !important;
-                bottom: 0 !important;
-                width: 65% !important;
-                height: 48% !important;
+            .brand-bottom {
+                left: 22px;
+                bottom: 18px;
             }
 
             .form-panel {
@@ -599,124 +901,104 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
     </style>
-
 </head>
 
 <body>
 
     <div class="login-page">
 
-        <!-- LEFT BRAND SECTION -->
-
         <section class="brand-panel">
 
-            <div class="brand-content">
+            <div class="brand-name">
 
-                <div class="brand-header">
-
-                    <img src="../../assets/Logo.png" alt="Giftly" class="brand-logo">
-
+                <div class="brand-logo-frame">
+                    <img src="../../assets/Embl%C3%A8me%20hexagonal%20du%20lait%20de%20chamelle.png"
+                        alt="C.L.C. Cooperative Logo" class="brand-logo">
                 </div>
 
-                <div class="brand-message">
-
-                    <span class="small-heading">
-                        THE ART OF GIFTING
-                    </span>
-
-                    <h1>
-                        Find the right gift.<br>
-                        Make it memorable.
-                    </h1>
-
-                    <p>
-                        Discover thoughtful gifts for birthdays,
-                        celebrations and all the special people
-                        in your life.
-                    </p>
-
-                </div>
-
-                <div class="gift-showcase">
-
-                    <img src="../../assets/Christmas%20wind%20chimes.svg" alt="Christmas wind chimes"
-                        class="windchimes">
-
-                    <div class="gift-boxes">
-
-                        <img src="../../assets/gift-opening.svg" alt="Gift boxes opening">
-
-                    </div>
-
+                <div class="brand-text">
+                    C.L.C.
+                    <span>COOPÉRATIVE LAIT DE CHAMELLE</span>
+                    <small>Le Goût de l'Air</small>
                 </div>
 
             </div>
 
-        </section>
+            <div class="brand-content">
+                <div class="brand-message">
 
-        <!-- RIGHT LOGIN FORM -->
+                    <span class="small-heading">
+                        FROM THE HEART OF THE SAHARA
+                    </span>
+
+                    <h1>
+                        The Taste<br>
+                        of the Desert.
+                    </h1>
+
+                    <p>
+                        Discover the natural goodness of camel milk,
+                        inspired by the beauty and traditions of the desert.
+                    </p>
+
+                </div>
+            </div>
+
+            <div class="brand-bottom">
+                A TASTE OF THE SAHARA
+            </div>
+
+        </section>
 
         <main class="form-panel">
 
             <div class="login-content">
 
-                <div class="top-label">
-                    WELCOME BACK
-                </div>
+                <div class="top-label">WELCOME BACK</div>
 
-                <h2>Sign in to Giftly</h2>
+                <h2>Sign in</h2>
 
                 <p class="description">
                     Welcome back! Please enter your details.
                 </p>
 
                 <?php if ($success !== ''): ?>
-
                     <p class="login-success">
-                        <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?>
+                        <?= h($success) ?>
                     </p>
-
                 <?php endif; ?>
 
                 <?php if ($error !== ''): ?>
-
                     <p class="login-error">
-                        <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
+                        <?= h($error) ?>
                     </p>
-
                 <?php endif; ?>
 
                 <form action="" method="POST">
 
+                    <input type="hidden" name="csrf_token" value="<?= h($_SESSION['csrf_token']) ?>">
+
                     <div class="form-group">
-
                         <label for="email">Email address</label>
-
-                        <input type="email" id="email" name="email" placeholder="Enter your email"
-                            value="<?= htmlspecialchars($_POST['email'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
-
+                        <input type="email" id="email" name="email" placeholder="Enter your email" maxlength="150"
+                            autocomplete="email" value="<?= h($_POST['email'] ?? '') ?>" required>
                     </div>
 
                     <div class="form-group">
 
                         <div class="password-heading">
-
                             <label for="password">Password</label>
-
-                            <a href="#">Forgot password?</a>
-
+                            <a href="forgot_password.php">Forgot password?</a>
                         </div>
 
-                        <input type="password" id="password" name="password" placeholder="Enter your password" required>
+                        <input type="password" id="password" name="password" placeholder="Enter your password"
+                            autocomplete="current-password" required>
 
                     </div>
 
                     <label class="remember">
-
                         <input type="checkbox" name="remember">
-
                         <span>Remember me</span>
-
                     </label>
 
                     <button type="submit" class="login-button">
@@ -725,20 +1007,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 </form>
 
+                <div class="divider">OR</div>
+
+                <a href="google_start.php" class="google-button">
+                    <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="Google">
+                    <span>Continue with Google</span>
+                </a>
+
                 <div class="register-text">
-
                     Don't have an account?
-
-                    <a href="../register/register.php">
-                        Create an account
-                    </a>
-
+                    <a href="../register/register.php">Create an account</a>
                 </div>
 
             </div>
 
             <footer class="form-footer">
-                © 2026 Giftly. All rights reserved.
+                © <?= date('Y') ?> C.L.C. Coopérative Lait de Chamelle. All rights reserved.
             </footer>
 
         </main>

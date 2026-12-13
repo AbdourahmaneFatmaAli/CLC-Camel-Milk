@@ -45,7 +45,6 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     });
 
-    // Remove item confirmation
     document.querySelectorAll(".remove-item-form").forEach(form => {
         form.addEventListener("submit", event => {
             if (!confirm("Are you sure you want to remove this item?")) {

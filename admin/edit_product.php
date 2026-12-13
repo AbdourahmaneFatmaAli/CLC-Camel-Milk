@@ -1,3 +1,4 @@
+
 <?php
 
 require_once __DIR__ . '/../includes/session.php';
@@ -18,45 +19,46 @@ function h($value)
     return htmlspecialchars((string) ($value ?? ''), ENT_QUOTES, 'UTF-8');
 }
 
-function clean_list($value)
-{
-    if (is_array($value)) {
-        $value = implode(', ', $value);
-    }
-
-    return trim((string) $value);
-}
-
 $productId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
 
 if (!$productId) {
     die('Invalid product ID.');
 }
 
-// Get product from Giftly table
+// Fetch the product
 $stmt = $pdo->prepare(
-    'SELECT * FROM giftly_products WHERE product_id = ? LIMIT 1'
+    "SELECT * FROM clc_products WHERE product_id = ? LIMIT 1"
 );
 $stmt->execute([$productId]);
-$product = $stmt->fetch();
+$product = $stmt->fetch(PDO::FETCH_ASSOC);
 
 if (!$product) {
     die('Product not found.');
 }
 
-// Get categories from Giftly table
+// Fetch active categories
 $categoryStmt = $pdo->query(
-    'SELECT category_id, category_name
-     FROM giftly_categories
-     ORDER BY category_name ASC'
+    "SELECT category_id, category_name
+     FROM clc_categories
+     WHERE status = 'active'
+     ORDER BY category_name"
 );
+$categories = $categoryStmt->fetchAll(PDO::FETCH_ASSOC);
 
-$categories = $categoryStmt->fetchAll();
+// Fetch active brands
+$brandStmt = $pdo->query(
+    "SELECT brand_id, brand_name
+     FROM clc_brands
+     WHERE status = 'active'
+     ORDER BY brand_name"
+);
+$brands = $brandStmt->fetchAll(PDO::FETCH_ASSOC);
 
 $errors = [];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
+    // CSRF protection
     if (
         !isset($_POST['csrf_token']) ||
         !is_string($_POST['csrf_token']) ||
@@ -65,124 +67,136 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         die('Invalid security token. Please refresh the page and try again.');
     }
 
+    // Collect form data
     $productName = trim($_POST['product_name'] ?? '');
-    $brand = trim($_POST['brand'] ?? '');
-    $description = trim($_POST['description'] ?? '');
+    $categoryId = filter_var($_POST['category_id'] ?? '', FILTER_VALIDATE_INT);
+    $brandId = filter_var($_POST['brand_id'] ?? '', FILTER_VALIDATE_INT);
+    $description = trim($_POST['product_description'] ?? '');
 
-    $categoryId = filter_var(
-        $_POST['category_id'] ?? '',
-        FILTER_VALIDATE_INT
-    );
+    $volume = $_POST['volume_ml'] ?? '';
+    $price = $_POST['price'] ?? '';
+    $stock = $_POST['stock_quantity'] ?? '';
 
-    $price = filter_var(
-        $_POST['price'] ?? '',
-        FILTER_VALIDATE_FLOAT
-    );
+    $collectionDate = $_POST['collection_date'] ?? '';
+    $expiryDate = $_POST['expiry_date'] ?? '';
 
-    $stockQuantity = filter_var(
-        $_POST['stock_quantity'] ?? '',
-        FILTER_VALIDATE_INT
-    );
+    $storageInstructions = trim($_POST['storage_instructions'] ?? '');
+    $status = $_POST['status'] ?? '';
 
-    $recipientGender = strtolower(trim($_POST['recipient_gender'] ?? ''));
-    $interests = clean_list($_POST['interests'] ?? '');
-    $occasions = clean_list($_POST['occasions'] ?? '');
-    $relationship = clean_list($_POST['relationship'] ?? '');
-    $recipientAge = clean_list($_POST['recipient_age'] ?? '');
-    $personality = clean_list($_POST['personality'] ?? '');
-    $style = clean_list($_POST['style'] ?? '');
-    $giftType = clean_list($_POST['gift_type'] ?? '');
-
-    $isActive = isset($_POST['is_active']) ? 1 : 0;
-    $isFeatured = isset($_POST['is_featured']) ? 1 : 0;
-
-    if ($productName === '') {
-        $errors[] = 'Product name is required.';
+    // Validate product information
+    if ($productName === '' || strlen($productName) > 150) {
+        $errors[] = 'Enter a product name (maximum 150 characters).';
     }
 
-    if (!$categoryId) {
-        $errors[] = 'Please select a category.';
+    if ($categoryId === false || $categoryId <= 0) {
+        $errors[] = 'Please select a valid category.';
     }
 
-    if ($price === false || $price <= 0) {
+    if ($brandId === false || $brandId <= 0) {
+        $errors[] = 'Please select a valid brand.';
+    }
+
+    if (!ctype_digit((string) $volume) || (int) $volume <= 0) {
+        $errors[] = 'Enter a valid product volume in ml.';
+    }
+
+    if (!is_numeric($price) || (float) $price <= 0) {
         $errors[] = 'Enter a valid price greater than zero.';
     }
 
-    if ($stockQuantity === false || $stockQuantity < 0) {
+    if (!ctype_digit((string) $stock) || (int) $stock < 0) {
         $errors[] = 'Enter a valid stock quantity.';
     }
 
-    if (!in_array($recipientGender, ['men', 'women'], true)) {
-        $errors[] = 'Please select whether this product is for men or women.';
+    if (!in_array($status, ['active', 'inactive'], true)) {
+        $errors[] = 'Select a valid product status.';
     }
 
-    if ($interests === '') {
-        $errors[] = 'Enter at least one suitable interest.';
-    }
+    // Validate selected category
+    if (empty($errors)) {
+        $checkCategory = $pdo->prepare(
+            "SELECT COUNT(*) FROM clc_categories
+             WHERE category_id = ? AND status = 'active'"
+        );
+        $checkCategory->execute([$categoryId]);
 
-    if ($occasions === '') {
-        $errors[] = 'Enter at least one suitable occasion.';
-    }
-
-    // Create a unique slug
-    $slug = strtolower(trim($productName));
-    $slug = preg_replace('/[^a-z0-9]+/', '-', $slug);
-    $slug = trim($slug, '-');
-
-    if ($slug === '') {
-        $slug = 'product-' . $productId;
-    }
-
-    $baseSlug = $slug;
-    $counter = 1;
-
-    $slugStmt = $pdo->prepare(
-        'SELECT product_id
-         FROM giftly_products
-         WHERE slug = ? AND product_id != ?
-         LIMIT 1'
-    );
-
-    while (true) {
-        $slugStmt->execute([$slug, $productId]);
-
-        if (!$slugStmt->fetch()) {
-            break;
+        if (!$checkCategory->fetchColumn()) {
+            $errors[] = 'The selected category is not available.';
         }
-
-        $slug = $baseSlug . '-' . $counter;
-        $counter++;
     }
 
-    // Keep the existing image unless a new one is uploaded
-    $imagePath = $product['image_path'];
+    // Validate selected brand
+    if (empty($errors)) {
+        $checkBrand = $pdo->prepare(
+            "SELECT COUNT(*) FROM clc_brands
+             WHERE brand_id = ? AND status = 'active'"
+        );
+        $checkBrand->execute([$brandId]);
+
+        if (!$checkBrand->fetchColumn()) {
+            $errors[] = 'The selected brand is not available.';
+        }
+    }
+
+    // Validate dates
+    if ($collectionDate !== '') {
+        $date = DateTime::createFromFormat('Y-m-d', $collectionDate);
+
+        if (!$date || $date->format('Y-m-d') !== $collectionDate) {
+            $errors[] = 'Enter a valid collection date.';
+        }
+    }
+
+    if ($expiryDate !== '') {
+        $date = DateTime::createFromFormat('Y-m-d', $expiryDate);
+
+        if (!$date || $date->format('Y-m-d') !== $expiryDate) {
+            $errors[] = 'Enter a valid expiry date.';
+        }
+    }
 
     if (
-        isset($_FILES['image']) &&
-        $_FILES['image']['error'] !== UPLOAD_ERR_NO_FILE
+        $collectionDate !== '' &&
+        $expiryDate !== '' &&
+        $expiryDate < $collectionDate
     ) {
+        $errors[] = 'Expiry date cannot be earlier than collection date.';
+    }
 
-        if ($_FILES['image']['error'] !== UPLOAD_ERR_OK) {
+    // Keep the existing image by default
+    $imagePath = $product['product_image'];
+
+    $newImageUploaded = false;
+
+    // Handle a new image if provided
+    if (
+        isset($_FILES['product_image']) &&
+        $_FILES['product_image']['error'] !== UPLOAD_ERR_NO_FILE
+    ) {
+        $file = $_FILES['product_image'];
+
+        if ($file['error'] !== UPLOAD_ERR_OK) {
             $errors[] = 'There was a problem uploading the image.';
 
+        } elseif ($file['size'] > 5 * 1024 * 1024) {
+            $errors[] = 'The image must not be larger than 5 MB.';
+
         } else {
+
+            $finfo = new finfo(FILEINFO_MIME_TYPE);
+            $mime = $finfo->file($file['tmp_name']);
 
             $allowedTypes = [
                 'image/jpeg' => 'jpg',
                 'image/png' => 'png',
-                'image/webp' => 'webp',
-                'image/gif' => 'gif'
+                'image/webp' => 'webp'
             ];
 
-            $fileTmp = $_FILES['image']['tmp_name'];
-            $fileSize = (int) $_FILES['image']['size'];
-            $mimeType = mime_content_type($fileTmp);
-
-            if (!isset($allowedTypes[$mimeType])) {
-                $errors[] = 'Only JPG, PNG, WEBP and GIF images are allowed.';
-
-            } elseif ($fileSize > 5 * 1024 * 1024) {
-                $errors[] = 'The image must not be larger than 5 MB.';
+            if (
+                !isset($allowedTypes[$mime]) ||
+                getimagesize($file['tmp_name']) === false
+            ) {
+                $errors[] = 'Only JPG, PNG and WebP images are allowed.';
 
             } else {
 
@@ -190,18 +204,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (
                     !is_dir($uploadDirectory) &&
-                    !mkdir($uploadDirectory, 0755, true)
+                    !mkdir($uploadDirectory, 0755, true) &&
+                    !is_dir($uploadDirectory)
                 ) {
                     $errors[] = 'Could not create the product image folder.';
 
                 } else {
 
-                    $extension = $allowedTypes[$mimeType];
-                    $newFileName = bin2hex(random_bytes(16)) . '.' . $extension;
-                    $destination = $uploadDirectory . $newFileName;
+                    $filename = bin2hex(random_bytes(16))
+                        . '.' . $allowedTypes[$mime];
 
-                    if (move_uploaded_file($fileTmp, $destination)) {
-                        $imagePath = 'assets/uploads/products/' . $newFileName;
+                    if (
+                        move_uploaded_file(
+                            $file['tmp_name'],
+                            $uploadDirectory . $filename
+                        )
+                    ) {
+                        $imagePath = 'assets/uploads/products/' . $filename;
+                        $newImageUploaded = true;
+
                     } else {
                         $errors[] = 'Could not save the uploaded image.';
                     }
@@ -210,67 +231,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // Update product in Giftly table
+    // Update product
     if (empty($errors)) {
 
         try {
 
             $updateStmt = $pdo->prepare(
-                'UPDATE giftly_products SET
+                "UPDATE clc_products SET
                     category_id = :category_id,
+                    brand_id = :brand_id,
                     product_name = :product_name,
-                    brand = :brand,
-                    slug = :slug,
-                    description = :description,
+                    product_description = :product_description,
+                    volume_ml = :volume_ml,
                     price = :price,
-                    image_path = :image_path,
                     stock_quantity = :stock_quantity,
-                    is_active = :is_active,
-                    is_featured = :is_featured,
-                    recipient_gender = :recipient_gender,
-                    interests = :interests,
-                    occasions = :occasions,
-                    relationship = :relationship,
-                    recipient_age = :recipient_age,
-                    personality = :personality,
-                    style = :style,
-                    gift_type = :gift_type,
-                    updated_at = CURRENT_TIMESTAMP
-                 WHERE product_id = :product_id'
+                    collection_date = :collection_date,
+                    expiry_date = :expiry_date,
+                    storage_instructions = :storage_instructions,
+                    product_image = :product_image,
+                    status = :status
+                 WHERE product_id = :product_id"
             );
 
             $updateStmt->execute([
                 ':category_id' => $categoryId,
+                ':brand_id' => $brandId,
                 ':product_name' => $productName,
-                ':brand' => $brand !== '' ? $brand : null,
-                ':slug' => $slug,
-                ':description' => $description !== '' ? $description : null,
+                ':product_description' => $description !== '' ? $description : null,
+                ':volume_ml' => (int) $volume,
                 ':price' => $price,
-                ':image_path' => $imagePath,
-                ':stock_quantity' => $stockQuantity,
-                ':is_active' => $isActive,
-                ':is_featured' => $isFeatured,
-                ':recipient_gender' => $recipientGender,
-                ':interests' => $interests,
-                ':occasions' => $occasions,
-                ':relationship' => $relationship,
-                ':recipient_age' => $recipientAge,
-                ':personality' => $personality,
-                ':style' => $style,
-                ':gift_type' => $giftType,
+                ':stock_quantity' => (int) $stock,
+                ':collection_date' => $collectionDate !== '' ? $collectionDate : null,
+                ':expiry_date' => $expiryDate !== '' ? $expiryDate : null,
+                ':storage_instructions' => $storageInstructions !== '' ? $storageInstructions : null,
+                ':product_image' => $imagePath,
+                ':status' => $status,
                 ':product_id' => $productId
             ]);
 
             // Delete old image only after successful update
             if (
-                $imagePath !== $product['image_path'] &&
-                !empty($product['image_path'])
+                $newImageUploaded &&
+                !empty($product['product_image'])
             ) {
-
-                $oldImage = basename($product['image_path']);
-
-                $oldImagePath = __DIR__ .
-                    '/../assets/uploads/products/' . $oldImage;
+                $oldImagePath = __DIR__ . '/../' . $product['product_image'];
 
                 if (is_file($oldImagePath)) {
                     @unlink($oldImagePath);
@@ -282,29 +286,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         } catch (PDOException $e) {
 
-            $errors[] = 'Could not update the product. Please check the details and try again.';
+            // Remove new image if the database update fails
+            if ($newImageUploaded) {
+                @unlink(__DIR__ . '/../' . $imagePath);
+            }
+
+            error_log('Product update error: ' . $e->getMessage());
+
+            $errors[] = 'Could not update the product. Please try again.';
         }
     }
 
-    // Keep submitted values if validation fails
+    // Preserve submitted values after validation errors
     $product['product_name'] = $productName;
-    $product['brand'] = $brand;
-    $product['description'] = $description;
     $product['category_id'] = $categoryId;
+    $product['brand_id'] = $brandId;
+    $product['product_description'] = $description;
+    $product['volume_ml'] = $volume;
     $product['price'] = $price;
-    $product['stock_quantity'] = $stockQuantity;
-    $product['recipient_gender'] = $recipientGender;
-    $product['interests'] = $interests;
-    $product['occasions'] = $occasions;
-    $product['relationship'] = $relationship;
-    $product['recipient_age'] = $recipientAge;
-    $product['personality'] = $personality;
-    $product['style'] = $style;
-    $product['gift_type'] = $giftType;
-    $product['is_active'] = $isActive;
-    $product['is_featured'] = $isFeatured;
-    $product['image_path'] = $imagePath;
+    $product['stock_quantity'] = $stock;
+    $product['collection_date'] = $collectionDate;
+    $product['expiry_date'] = $expiryDate;
+    $product['storage_instructions'] = $storageInstructions;
+    $product['product_image'] = $imagePath;
+    $product['status'] = $status;
 }
+
 ?>
 
 <!DOCTYPE html>
@@ -312,9 +319,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
 
-    <title>Edit Product | Giftly Admin</title>
+    <title>Edit Product | C.L.C. Admin</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
 
     <style>
         * {
@@ -323,114 +335,205 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         body {
             margin: 0;
-            padding: 30px 15px;
-            background: #f6f6f6;
-            font-family: Arial, sans-serif;
-            color: #222;
+            padding: 35px 20px;
+            background: #F4F7FC;
+            font-family: 'DM Sans', sans-serif;
+            color: #26334A;
         }
 
         .container {
             max-width: 850px;
             margin: 0 auto;
-            padding: 30px;
-            background: #fff;
-            border-radius: 10px;
-            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+            padding: 35px;
+            background: #FFFFFF;
+            border-radius: 16px;
+            box-shadow: 0 8px 30px rgba(20, 39, 93, 0.07);
         }
 
-        h1 {
-            margin-top: 0;
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 20px;
+            margin-bottom: 30px;
+            padding-bottom: 22px;
+            border-bottom: 1px solid #E8ECF3;
         }
 
-        .form-group {
-            margin-bottom: 18px;
+        .header h1 {
+            margin: 0;
+            color: #14275D;
+            font-family: 'Playfair Display', serif;
+            font-size: 30px;
+        }
+
+        .header p {
+            margin: 8px 0 0;
+            color: #7B8495;
+            font-size: 14px;
+        }
+
+        .logo {
+            width: 75px;
+            height: 75px;
+            object-fit: contain;
+        }
+
+        h2 {
+            margin-top: 32px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid #E8ECF3;
+            color: #24499B;
+            font-size: 17px;
+        }
+
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 18px;
+        }
+
+        .field {
+            min-width: 0;
+        }
+
+        .full {
+            grid-column: 1 / -1;
         }
 
         label {
             display: block;
-            margin-bottom: 7px;
-            font-weight: 600;
+            margin-bottom: 8px;
+            color: #34415A;
+            font-size: 13px;
+            font-weight: 700;
         }
 
         input,
         select,
         textarea {
             width: 100%;
-            padding: 11px;
-            border: 1px solid #ccc;
-            border-radius: 5px;
-            font: inherit;
+            padding: 12px 14px;
+            border: 1px solid #DCE2EC;
+            border-radius: 8px;
+            background: #FFFFFF;
+            color: #26334A;
+            font-family: inherit;
+            font-size: 14px;
+            outline: none;
+        }
+
+        input:focus,
+        select:focus,
+        textarea:focus {
+            border-color: #4266B2;
+            box-shadow: 0 0 0 3px rgba(66, 102, 178, 0.10);
         }
 
         textarea {
-            min-height: 110px;
+            min-height: 105px;
             resize: vertical;
         }
 
         .help {
-            margin-top: 6px;
-            color: #666;
-            font-size: 13px;
-            line-height: 1.5;
-        }
-
-        .checkbox-row {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            margin: 12px 0;
-        }
-
-        .checkbox-row input {
-            width: auto;
-        }
-
-        .checkbox-row label {
-            margin: 0;
+            margin-top: 7px;
+            color: #8A93A3;
+            font-size: 12px;
+            line-height: 1.6;
         }
 
         .current-image {
-            max-width: 150px;
-            max-height: 150px;
             display: block;
-            margin: 10px 0;
+            max-width: 180px;
+            max-height: 180px;
+            margin: 10px 0 15px;
+            border: 1px solid #E8ECF3;
+            border-radius: 10px;
             object-fit: contain;
         }
 
         .errors {
-            padding: 12px 18px;
-            margin-bottom: 20px;
-            background: #fff0f0;
-            border: 1px solid #e5aaaa;
-            border-radius: 5px;
-            color: #a00000;
+            margin-bottom: 22px;
+            padding: 13px 15px;
+            border: 1px solid #F2CACA;
+            border-radius: 8px;
+            background: #FFF0F0;
+            color: #A52A2A;
+            font-size: 14px;
         }
 
-        .buttons {
+        .actions {
             display: flex;
+            align-items: center;
             gap: 12px;
-            margin-top: 25px;
+            margin-top: 32px;
+            padding-top: 22px;
+            border-top: 1px solid #E8ECF3;
         }
 
         button,
         .cancel {
-            display: inline-block;
-            padding: 12px 20px;
-            border: 0;
-            border-radius: 5px;
-            font-size: 15px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 13px 22px;
+            border: none;
+            border-radius: 8px;
+            font-family: inherit;
+            font-size: 14px;
+            font-weight: 700;
             text-decoration: none;
             cursor: pointer;
         }
 
         button {
-            background: #222;
+            background: #24499B;
             color: white;
         }
 
+        button:hover {
+            background: #14275D;
+        }
+
         .cancel {
-            background: #eee;
-            color: #222;
+            background: #EEF1F7;
+            color: #48556D;
+        }
+
+        .cancel:hover {
+            background: #E1E6F0;
+        }
+
+        @media (max-width: 600px) {
+            body {
+                padding: 15px 10px;
+            }
+
+            .container {
+                padding: 22px 17px;
+            }
+
+            .form-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .full {
+                grid-column: auto;
+            }
+
+            .header h1 {
+                font-size: 24px;
+            }
+
+            .actions {
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            button,
+            .cancel {
+                width: 100%;
+            }
         }
     </style>
 </head>
@@ -439,177 +542,240 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     <div class="container">
 
-        <h1>Edit Product</h1>
+        <div class="header">
+            <div>
+                <h1>Edit Product</h1>
+                <p>Update the details of your camel milk product.</p>
+            </div>
+
+            <img
+                class="logo"
+                src="../assets/Embl%C3%A8me%20hexagonal%20du%20lait%20de%20chamelle.png?v=2"
+                alt="C.L.C. Logo"
+            >
+        </div>
 
         <?php if (!empty($errors)): ?>
-            <div class="errors">
-                <strong>Please correct the following:</strong>
-                <ul>
-                    <?php foreach ($errors as $error): ?>
-                        <li><?= h($error) ?></li>
-                    <?php endforeach; ?>
-                </ul>
-            </div>
+                <div class="errors">
+                    <strong>Please correct the following:</strong>
+                    <ul>
+                        <?php foreach ($errors as $error): ?>
+                                <li><?= h($error) ?></li>
+                        <?php endforeach; ?>
+                    </ul>
+                </div>
         <?php endif; ?>
 
         <form method="POST" enctype="multipart/form-data">
 
-            <input type="hidden" name="csrf_token" value="<?= h($_SESSION['csrf_token']) ?>">
+            <input
+                type="hidden"
+                name="csrf_token"
+                value="<?= h($_SESSION['csrf_token']) ?>"
+            >
 
-            <div class="form-group">
-                <label for="product_name">Product Name</label>
-                <input type="text" id="product_name" name="product_name" value="<?= h($product['product_name']) ?>"
-                    required>
+            <h2>Product Information</h2>
+
+            <div class="form-grid">
+
+                <div class="field full">
+                    <label for="product_name">Product Name *</label>
+                    <input
+                        type="text"
+                        id="product_name"
+                        name="product_name"
+                        maxlength="150"
+                        value="<?= h($product['product_name']) ?>"
+                        required
+                    >
+                </div>
+
+                <div class="field">
+                    <label for="category_id">Category *</label>
+                    <select id="category_id" name="category_id" required>
+                        <option value="">Choose category</option>
+
+                        <?php foreach ($categories as $category): ?>
+                                <option
+                                    value="<?= (int) $category['category_id'] ?>"
+                                    <?= (string) $product['category_id'] === (string) $category['category_id'] ? 'selected' : '' ?>
+                                >
+                                    <?= h($category['category_name']) ?>
+                                </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="brand_id">Brand *</label>
+                    <select id="brand_id" name="brand_id" required>
+                        <option value="">Choose brand</option>
+
+                        <?php foreach ($brands as $brand): ?>
+                                <option
+                                    value="<?= (int) $brand['brand_id'] ?>"
+                                    <?= (string) $product['brand_id'] === (string) $brand['brand_id'] ? 'selected' : '' ?>
+                                >
+                                    <?= h($brand['brand_name']) ?>
+                                </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="field full">
+                    <label for="product_description">Product Description</label>
+                    <textarea
+                        id="product_description"
+                        name="product_description"
+                        placeholder="Describe the camel milk product..."
+                    ><?= h($product['product_description']) ?></textarea>
+                </div>
+
             </div>
 
-            <div class="form-group">
-                <label for="brand">Brand</label>
-                <input type="text" id="brand" name="brand" value="<?= h($product['brand']) ?>">
-            </div>
+            <h2>Product Details</h2>
 
-            <div class="form-group">
-                <label for="category_id">Category</label>
+            <div class="form-grid">
 
-                <select id="category_id" name="category_id" required>
-                    <option value="">Select a category</option>
+                <div class="field">
+                    <label for="volume_ml">Volume (ml) *</label>
+                    <input
+                        type="number"
+                        id="volume_ml"
+                        name="volume_ml"
+                        min="1"
+                        step="1"
+                        value="<?= h($product['volume_ml']) ?>"
+                        required
+                    >
+                </div>
 
-                    <?php foreach ($categories as $category): ?>
-                        <option value="<?= h($category['category_id']) ?>" <?= (string) $product['category_id'] === (string) $category['category_id'] ? 'selected' : '' ?>>
-                            <?= h($category['category_name']) ?>
+                <div class="field">
+                    <label for="price">Price (GHS) *</label>
+                    <input
+                        type="number"
+                        id="price"
+                        name="price"
+                        min="0.01"
+                        step="0.01"
+                        value="<?= h($product['price']) ?>"
+                        required
+                    >
+                </div>
+
+                <div class="field">
+                    <label for="stock_quantity">Stock Quantity *</label>
+                    <input
+                        type="number"
+                        id="stock_quantity"
+                        name="stock_quantity"
+                        min="0"
+                        step="1"
+                        value="<?= h($product['stock_quantity']) ?>"
+                        required
+                    >
+                </div>
+
+                <div class="field">
+                    <label for="status">Product Status *</label>
+                    <select id="status" name="status" required>
+                        <option
+                            value="active"
+                            <?= $product['status'] === 'active' ? 'selected' : '' ?>
+                        >
+                            Active
                         </option>
-                    <?php endforeach; ?>
 
-                </select>
+                        <option
+                            value="inactive"
+                            <?= $product['status'] === 'inactive' ? 'selected' : '' ?>
+                        >
+                            Inactive
+                        </option>
+                    </select>
+                </div>
+
             </div>
 
-            <div class="form-group">
-                <label for="description">Product Description and Suitable Recipients</label>
+            <h2>Collection and Expiry</h2>
 
-                <textarea id="description" name="description"
-                    placeholder="Describe the product and who it is suitable for..."><?= h($product['description']) ?></textarea>
+            <div class="form-grid">
 
-                <p class="help">
-                    Example: A fashionable handbag for women, suitable for young adults
-                    and adult women who enjoy fashion and accessories. A good gift for
-                    birthdays, graduations, mothers, sisters and female friends.
-                </p>
+                <div class="field">
+                    <label for="collection_date">Collection Date</label>
+                    <input
+                        type="date"
+                        id="collection_date"
+                        name="collection_date"
+                        value="<?= h($product['collection_date']) ?>"
+                    >
+                </div>
+
+                <div class="field">
+                    <label for="expiry_date">Expiry Date</label>
+                    <input
+                        type="date"
+                        id="expiry_date"
+                        name="expiry_date"
+                        value="<?= h($product['expiry_date']) ?>"
+                    >
+                </div>
+
+                <div class="field full">
+                    <label for="storage_instructions">Storage Instructions</label>
+                    <textarea
+                        id="storage_instructions"
+                        name="storage_instructions"
+                        placeholder="Enter product storage instructions..."
+                    ><?= h($product['storage_instructions']) ?></textarea>
+                </div>
+
             </div>
 
-            <div class="form-group">
-                <label for="price">Price (GHS)</label>
+            <h2>Product Image</h2>
 
-                <input type="number" id="price" name="price" min="0.01" step="0.01" value="<?= h($product['price']) ?>"
-                    required>
+            <div class="form-grid">
+
+                <div class="field full">
+
+                    <label for="product_image">Product Image</label>
+
+                    <?php if (!empty($product['product_image'])): ?>
+                            <img
+                                class="current-image"
+                                src="../<?= h($product['product_image']) ?>"
+                                alt="Current product image"
+                            >
+                    <?php else: ?>
+                            <p class="help">No product image has been uploaded yet.</p>
+                    <?php endif; ?>
+
+                    <input
+                        type="file"
+                        id="product_image"
+                        name="product_image"
+                        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                    >
+
+                    <p class="help">
+                        Leave empty to keep the current image.
+                        JPG, PNG or WebP. Maximum size: 5 MB.
+                    </p>
+
+                </div>
+
             </div>
 
-            <div class="form-group">
-                <label for="stock_quantity">Stock Quantity</label>
+            <div class="actions">
 
-                <input type="number" id="stock_quantity" name="stock_quantity" min="0"
-                    value="<?= h($product['stock_quantity']) ?>" required>
-            </div>
+                <button type="submit">
+                    Update Product
+                </button>
 
-            <h2>Gift Finder Information</h2>
+                <a class="cancel" href="products.php">
+                    Cancel
+                </a>
 
-            <p class="help">
-                These details help Gift Finder choose suitable products.
-                Separate multiple values with commas.
-            </p>
-
-            <div class="form-group">
-                <label for="recipient_gender">Suitable Recipient Gender</label>
-
-                <select id="recipient_gender" name="recipient_gender" required>
-                    <option value="">Select gender</option>
-
-                    <option value="men" <?= ($product['recipient_gender'] ?? '') === 'men' ? 'selected' : '' ?>>
-                        Men
-                    </option>
-
-                    <option value="women" <?= ($product['recipient_gender'] ?? '') === 'women' ? 'selected' : '' ?>>
-                        Women
-                    </option>
-                </select>
-            </div>
-
-            <div class="form-group">
-                <label for="interests">Suitable Interests</label>
-
-                <input type="text" id="interests" name="interests" value="<?= h($product['interests']) ?>"
-                    placeholder="Fashion, beauty, accessories" required>
-            </div>
-
-            <div class="form-group">
-                <label for="occasions">Suitable Occasions</label>
-
-                <input type="text" id="occasions" name="occasions" value="<?= h($product['occasions']) ?>"
-                    placeholder="Birthday, Graduation, Anniversary" required>
-            </div>
-
-            <div class="form-group">
-                <label for="relationship">Suitable Relationships</label>
-
-                <input type="text" id="relationship" name="relationship" value="<?= h($product['relationship']) ?>"
-                    placeholder="Mother, sister, friend, partner">
-            </div>
-
-            <div class="form-group">
-                <label for="recipient_age">Suitable Age Groups</label>
-
-                <input type="text" id="recipient_age" name="recipient_age" value="<?= h($product['recipient_age']) ?>"
-                    placeholder="Teenager, young adult, adult">
-            </div>
-
-            <div class="form-group">
-                <label for="personality">Suitable Personalities</label>
-
-                <input type="text" id="personality" name="personality" value="<?= h($product['personality']) ?>"
-                    placeholder="Creative, romantic, calm, outgoing">
-            </div>
-
-            <div class="form-group">
-                <label for="style">Suitable Styles</label>
-
-                <input type="text" id="style" name="style" value="<?= h($product['style']) ?>"
-                    placeholder="Elegant, casual, modern, traditional">
-            </div>
-
-            <div class="form-group">
-                <label for="gift_type">Gift Type</label>
-
-                <input type="text" id="gift_type" name="gift_type" value="<?= h($product['gift_type']) ?>"
-                    placeholder="Practical, luxury, handmade, romantic">
-            </div>
-
-            <div class="form-group">
-                <label for="image">Product Image</label>
-
-                <?php if (!empty($product['image_path'])): ?>
-                    <img class="current-image" src="../<?= h($product['image_path']) ?>" alt="Current product image">
-                <?php endif; ?>
-
-                <input type="file" id="image" name="image" accept="image/jpeg,image/png,image/webp,image/gif">
-
-                <p class="help">
-                    Leave this empty to keep the current image. Maximum size: 5 MB.
-                </p>
-            </div>
-
-            <div class="checkbox-row">
-                <input type="checkbox" id="is_active" name="is_active" value="1" <?= !empty($product['is_active']) ? 'checked' : '' ?>>
-
-                <label for="is_active">Active product</label>
-            </div>
-
-            <div class="checkbox-row">
-                <input type="checkbox" id="is_featured" name="is_featured" value="1" <?= !empty($product['is_featured']) ? 'checked' : '' ?>>
-
-                <label for="is_featured">Featured product</label>
-            </div>
-
-            <div class="buttons">
-                <button type="submit">Update Product</button>
-                <a class="cancel" href="products.php">Cancel</a>
             </div>
 
         </form>
@@ -617,5 +783,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </div>
 
 </body>
-
 </html>

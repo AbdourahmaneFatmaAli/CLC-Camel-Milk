@@ -3,6 +3,11 @@
 require_once __DIR__ . '/../../includes/session.php';
 require_once __DIR__ . '/../../config/db.php';
 
+if (empty($_SESSION['customer_id'])) {
+    header('Location: ../login/Login.php');
+    exit;
+}
+
 function e($value)
 {
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
@@ -10,13 +15,7 @@ function e($value)
 
 function formatMoney($amount)
 {
-    return 'GH₵ ' . number_format((float) $amount, 2);
-}
-
-// Make sure the customer is logged in.
-if (empty($_SESSION['customer_id'])) {
-    header('Location: ../login/login.php');
-    exit;
+    return 'FCFA ' . number_format((float) $amount, 0, '.', ' ');
 }
 
 $customerId = (int) $_SESSION['customer_id'];
@@ -24,339 +23,108 @@ $customerId = (int) $_SESSION['customer_id'];
 $orderId = filter_input(INPUT_GET, 'order_id', FILTER_VALIDATE_INT);
 
 if (!$orderId || $orderId <= 0) {
-    http_response_code(404);
-    exit('Order not found.');
+    header('Location: ../cart/cart.php');
+    exit;
 }
 
-// Create CSRF token.
-if (empty($_SESSION['csrf_token'])) {
-    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+$orderStatement = $pdo->prepare("
+    SELECT
+        o.order_id,
+        o.order_number,
+        o.total_amount,
+        o.order_status,
+        o.order_date,
+
+        u.full_name,
+        u.email,
+        u.phone,
+
+        a.street_address,
+        a.city,
+        a.region,
+        a.country,
+
+        d.delivery_address,
+        d.delivery_country,
+        d.delivery_status,
+        d.tracking_number,
+
+        p.payment_method,
+        p.transaction_reference,
+        p.currency,
+        p.payment_status,
+        p.payment_date
+
+    FROM clc_orders o
+
+    INNER JOIN users u
+        ON o.user_id = u.user_id
+
+    LEFT JOIN addresses a
+        ON o.address_id = a.address_id
+
+    LEFT JOIN deliveries d
+        ON o.order_id = d.order_id
+
+    LEFT JOIN payments p
+        ON o.order_id = p.order_id
+
+    WHERE o.order_id = ?
+      AND o.user_id = ?
+
+    LIMIT 1
+");
+
+$orderStatement->execute([$orderId, $customerId]);
+$order = $orderStatement->fetch();
+
+if (!$order) {
+    header('Location: ../cart/cart.php');
+    exit;
 }
 
-/*
-|--------------------------------------------------------------------------
-| HANDLE ORDER CANCELLATION
-|--------------------------------------------------------------------------
-*/
+$itemsStatement = $pdo->prepare("
+    SELECT
+        oi.product_id,
+        oi.quantity,
+        oi.unit_price,
+        oi.subtotal,
+        pr.product_name,
+        pr.volume_ml,
+        pr.product_image
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_order'])) {
+    FROM order_items oi
 
-    $submittedToken = $_POST['csrf_token'] ?? '';
+    INNER JOIN clc_products pr
+        ON oi.product_id = pr.product_id
 
-    if (
-        empty($_SESSION['csrf_token']) ||
-        !hash_equals($_SESSION['csrf_token'], $submittedToken)
-    ) {
-        $_SESSION['cancel_message'] = 'Security check failed. Please try again.';
-        $_SESSION['cancel_message_type'] = 'error';
+    WHERE oi.order_id = ?
+");
 
-        header('Location: order_confirmation.php?order_id=' . $orderId);
-        exit;
-    }
+$itemsStatement->execute([$orderId]);
+$items = $itemsStatement->fetchAll();
 
-    try {
+$baseUrl = '/~fatma.abdourahmane/clc';
 
-        $pdo->beginTransaction();
+$paymentStatus = strtolower((string) ($order['payment_status'] ?? 'pending'));
 
-        // Verify that this order belongs to the logged-in customer.
-        $checkStmt = $pdo->prepare("
-            SELECT
-                o.order_status,
-                (
-                    SELECT p.payment_status
-                    FROM giftly_payments p
-                    WHERE p.order_id = o.order_id
-                    ORDER BY p.payment_id DESC
-                    LIMIT 1
-                ) AS payment_status
-            FROM giftly_orders o
-            WHERE o.order_id = ?
-              AND o.user_id = ?
-            FOR UPDATE
-        ");
-
-        $checkStmt->execute([$orderId, $customerId]);
-        $currentOrder = $checkStmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$currentOrder) {
-            throw new Exception('Order not found.');
-        }
-
-        // Only pending orders can be cancelled.
-        if ($currentOrder['order_status'] !== 'pending') {
-            throw new Exception('This order can no longer be cancelled.');
-        }
-
-        // Do not allow cancellation after successful payment.
-        if (($currentOrder['payment_status'] ?? 'pending') === 'successful') {
-            throw new Exception('This order has already been paid.');
-        }
-
-        // Get the products and quantities from the order.
-        $orderItemsStmt = $pdo->prepare("
-            SELECT product_id, quantity
-            FROM giftly_order_items
-            WHERE order_id = ?
-        ");
-
-        $orderItemsStmt->execute([$orderId]);
-        $itemsToRestore = $orderItemsStmt->fetchAll(PDO::FETCH_ASSOC);
-
-        if (empty($itemsToRestore)) {
-            throw new Exception('No order items were found to restore.');
-        }
-
-        // Find the customer's active cart.
-        $cartStmt = $pdo->prepare("
-            SELECT cart_id
-            FROM giftly_carts
-            WHERE user_id = ?
-              AND status = 'active'
-            ORDER BY cart_id DESC
-            LIMIT 1
-            FOR UPDATE
-        ");
-
-        $cartStmt->execute([$customerId]);
-        $cart = $cartStmt->fetch(PDO::FETCH_ASSOC);
-
-        // Create a new active cart if one does not exist.
-        if (!$cart) {
-
-            $createCartStmt = $pdo->prepare("
-                INSERT INTO giftly_carts (user_id, session_id, status)
-                VALUES (?, NULL, 'active')
-            ");
-
-            $createCartStmt->execute([$customerId]);
-
-            $cartId = (int) $pdo->lastInsertId();
-
-        } else {
-
-            $cartId = (int) $cart['cart_id'];
-        }
-
-        // Prepare statements to restore products.
-        $findCartItemStmt = $pdo->prepare("
-            SELECT cart_item_id, quantity
-            FROM giftly_cart_items
-            WHERE cart_id = ?
-              AND product_id = ?
-            LIMIT 1
-            FOR UPDATE
-        ");
-
-        $updateCartItemStmt = $pdo->prepare("
-            UPDATE giftly_cart_items
-            SET quantity = quantity + ?
-            WHERE cart_item_id = ?
-        ");
-
-        $insertCartItemStmt = $pdo->prepare("
-            INSERT INTO giftly_cart_items (cart_id, product_id, quantity)
-            VALUES (?, ?, ?)
-        ");
-
-        // Restore each product to the cart.
-        foreach ($itemsToRestore as $item) {
-
-            $productId = (int) $item['product_id'];
-            $quantity = (int) $item['quantity'];
-
-            if ($productId <= 0 || $quantity <= 0) {
-                continue;
-            }
-
-            $findCartItemStmt->execute([$cartId, $productId]);
-            $existingItem = $findCartItemStmt->fetch(PDO::FETCH_ASSOC);
-
-            if ($existingItem) {
-
-                $updateCartItemStmt->execute([
-                    $quantity,
-                    (int) $existingItem['cart_item_id']
-                ]);
-
-            } else {
-
-                $insertCartItemStmt->execute([
-                    $cartId,
-                    $productId,
-                    $quantity
-                ]);
-            }
-        }
-
-        // Mark the order as cancelled.
-        $cancelStmt = $pdo->prepare("
-            UPDATE giftly_orders
-            SET order_status = 'cancelled'
-            WHERE order_id = ?
-              AND user_id = ?
-              AND order_status = 'pending'
-        ");
-
-        $cancelStmt->execute([$orderId, $customerId]);
-
-        if ($cancelStmt->rowCount() !== 1) {
-            throw new Exception('Unable to cancel this order. Please try again.');
-        }
-
-        $pdo->commit();
-
-        unset($_SESSION['selected_cart_item_ids']);
-
-        header('Location: ../cart/cart.php?cancelled=1');
-        exit;
-
-    } catch (Throwable $e) {
-
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-
-        error_log('Order cancellation error: ' . $e->getMessage());
-
-        $_SESSION['cancel_message'] = $e instanceof PDOException
-            ? 'Something went wrong while cancelling your order. Please try again.'
-            : $e->getMessage();
-
-        $_SESSION['cancel_message_type'] = 'error';
-
-        header('Location: order_confirmation.php?order_id=' . $orderId);
-        exit;
-    }
+if ($paymentStatus === 'successful') {
+    $paymentLabel = 'Payment Successful';
+} elseif ($paymentStatus === 'failed') {
+    $paymentLabel = 'Payment Failed';
+} else {
+    $paymentLabel = 'Payment Pending';
 }
 
-/*
-|--------------------------------------------------------------------------
-| DISPLAY ERROR MESSAGES
-|--------------------------------------------------------------------------
-*/
+$orderStatus = ucfirst((string) ($order['order_status'] ?? 'pending'));
 
-$cancelMessage = $_SESSION['cancel_message'] ?? '';
-$cancelMessageType = $_SESSION['cancel_message_type'] ?? '';
-$checkoutError = $_SESSION['checkout_error'] ?? '';
+$errorMessage = $_SESSION['checkout_error'] ?? '';
+unset($_SESSION['checkout_error']);
 
-unset(
-    $_SESSION['cancel_message'],
-    $_SESSION['cancel_message_type'],
-    $_SESSION['checkout_error']
-);
-
-/*
-|--------------------------------------------------------------------------
-| GET ORDER DETAILS
-|--------------------------------------------------------------------------
-*/
-
-try {
-
-    $stmt = $pdo->prepare("
-        SELECT
-            o.order_id,
-            o.order_number,
-            o.recipient_name,
-            o.contact_phone,
-            o.delivery_method,
-            o.delivery_address,
-            o.city,
-            o.delivery_notes,
-            o.gift_message,
-            o.subtotal,
-            o.delivery_fee,
-            o.total_amount,
-            o.order_status,
-            o.placed_at,
-            p.payment_method,
-            p.payment_status
-        FROM giftly_orders o
-        LEFT JOIN giftly_payments p
-            ON p.payment_id = (
-                SELECT MAX(latest_payment.payment_id)
-                FROM giftly_payments latest_payment
-                WHERE latest_payment.order_id = o.order_id
-            )
-        WHERE o.order_id = ?
-          AND o.user_id = ?
-        LIMIT 1
-    ");
-
-    $stmt->execute([$orderId, $customerId]);
-    $order = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$order) {
-        http_response_code(404);
-        exit('Order not found.');
-    }
-
-    /*
-    |--------------------------------------------------------------------------
-    | GET ORDER ITEMS
-    |--------------------------------------------------------------------------
-    */
-
-    $itemStmt = $pdo->prepare("
-        SELECT
-            product_name,
-            unit_price,
-            quantity,
-            line_total
-        FROM giftly_order_items
-        WHERE order_id = ?
-        ORDER BY order_item_id ASC
-    ");
-
-    $itemStmt->execute([$orderId]);
-    $orderItems = $itemStmt->fetchAll(PDO::FETCH_ASSOC);
-
-} catch (PDOException $e) {
-
-    error_log('Order confirmation error: ' . $e->getMessage());
-
-    http_response_code(500);
-    exit('Unable to load your order. Please try again.');
-}
-
-if (empty($orderItems)) {
-    http_response_code(404);
-    exit('No items were found for this order.');
-}
-
-// Format statuses.
-$orderStatus = ucfirst(
-    str_replace('_', ' ', $order['order_status'])
-);
-
-$paymentStatus = ucfirst(
-    str_replace('_', ' ', $order['payment_status'] ?? 'pending')
-);
-
-$paymentMethod = ucwords(
-    str_replace('_', ' ', $order['payment_method'] ?? 'Not recorded')
-);
-
-$deliveryMethod = ucfirst(
-    str_replace('_', ' ', $order['delivery_method'])
-);
-
-// Only allow cancellation for pending and unpaid orders.
-$canCancel = (
-    $order['order_status'] === 'pending'
-    && ($order['payment_status'] ?? 'pending') !== 'successful'
-);
-
-// Allow payment retry only for pending card or Mobile Money orders.
-$canRetryPayment = (
-    $order['order_status'] === 'pending'
-    && ($order['payment_status'] ?? 'pending') !== 'successful'
-    && in_array(
-        $order['payment_method'] ?? '',
-        ['card', 'mobile_money'],
-        true
-    )
-);
+// Only allow a new payment request when no transaction exists.
+$canStartPayment =
+    $paymentStatus === 'pending' &&
+    empty($order['transaction_reference']);
 
 ?>
 
@@ -364,552 +132,482 @@ $canRetryPayment = (
 <html lang="en">
 
 <head>
-
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>Order Confirmation | Giftly</title>
-
-    <link rel="stylesheet" href="/~fatma.abdourahmane/Giftly/assets/css/style.css?v=6">
+    <title>Order Confirmation | C.L.C.</title>
 
     <style>
-        .receipt-page {
-            background: #faf7f5;
-            min-height: 100vh;
-            padding: 40px 18px;
-        }
-
-        .receipt-container {
-            max-width: 850px;
-            margin: 0 auto;
-        }
-
-        .receipt-header {
-            background: #641b32;
-            color: #fff;
-            text-align: center;
-            padding: 38px 20px;
-            border-radius: 14px 14px 0 0;
-        }
-
-        .receipt-header h1 {
-            font-size: 30px;
-            margin: 0 0 10px;
-            color: #fff;
-        }
-
-        .receipt-header p {
-            color: #f5e9ed;
+        * {
             margin: 0;
+            padding: 0;
+            box-sizing: border-box;
         }
 
-        .receipt-content {
-            background: #fff;
-            padding: 32px;
-            border: 1px solid #eee3e6;
-            border-top: none;
-            border-radius: 0 0 14px 14px;
-            box-shadow: 0 5px 22px rgba(0, 0, 0, 0.05);
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f7fb;
+            color: #263b50;
         }
 
-        .receipt-section {
+        .header {
+            background: #ffffff;
+            padding: 17px 6%;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #e6edf4;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            text-decoration: none;
+            color: #173f68;
+            font-size: 21px;
+            font-weight: 700;
+        }
+
+        .brand img {
+            width: 48px;
+            height: 48px;
+            object-fit: contain;
+        }
+
+        .header a.back {
+            color: #245b89;
+            text-decoration: none;
+            font-weight: 600;
+        }
+
+        .container {
+            width: 90%;
+            max-width: 900px;
+            margin: 40px auto;
+        }
+
+        .receipt {
+            background: #ffffff;
+            border-radius: 13px;
+            overflow: hidden;
+            box-shadow: 0 5px 25px rgba(20, 55, 90, 0.07);
+        }
+
+        .receipt-heading {
+            text-align: center;
+            padding: 35px 25px;
+            background: #edf5fb;
+            border-bottom: 1px solid #e0eaf3;
+        }
+
+        .receipt-heading h1 {
+            color: #173f68;
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+
+        .receipt-heading p {
+            color: #718096;
+            font-size: 14px;
+        }
+
+        .receipt-body {
+            padding: 30px;
+        }
+
+        .message {
+            padding: 14px 17px;
+            margin-bottom: 22px;
+            border-radius: 7px;
+            background: #fff0f0;
+            border: 1px solid #f2c4c4;
+            color: #a12626;
+            line-height: 1.5;
+        }
+
+        .status-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
             margin-bottom: 30px;
         }
 
-        .receipt-section h2 {
-            color: #641b32;
-            font-size: 19px;
-            padding-bottom: 12px;
-            border-bottom: 1px solid #eee;
-            margin: 0 0 18px;
+        .status-card {
+            padding: 18px;
+            background: #f7f9fc;
+            border: 1px solid #e7edf4;
+            border-radius: 8px;
         }
 
-        .receipt-info-grid {
+        .status-card span {
+            display: block;
+            color: #718096;
+            font-size: 13px;
+            margin-bottom: 8px;
+        }
+
+        .status-card strong {
+            color: #173f68;
+            font-size: 16px;
+        }
+
+        .section {
+            margin-top: 28px;
+        }
+
+        .section h2 {
+            font-size: 19px;
+            color: #173f68;
+            margin-bottom: 17px;
+        }
+
+        .order-info {
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 18px;
         }
 
-        .receipt-info {
-            margin-bottom: 12px;
-        }
-
-        .receipt-info span {
+        .info-item span {
             display: block;
-            color: #888;
+            color: #718096;
             font-size: 13px;
-            margin-bottom: 5px;
+            margin-bottom: 6px;
         }
 
-        .receipt-info strong {
-            color: #333;
-            font-size: 15px;
+        .info-item strong {
+            color: #344b63;
+            font-size: 14px;
+            line-height: 1.5;
             overflow-wrap: anywhere;
         }
 
-        .receipt-order-number {
-            color: #641b32 !important;
-        }
-
-        .receipt-status {
-            display: inline-block;
-            padding: 6px 12px;
-            border-radius: 20px;
-            background: #fff2d8;
-            color: #8a5a00 !important;
-            font-size: 13px !important;
-        }
-
-        .receipt-item {
+        .product-row {
             display: flex;
             justify-content: space-between;
             align-items: center;
             gap: 15px;
-            padding: 15px 0;
-            border-bottom: 1px solid #eee;
+            padding: 16px 0;
+            border-bottom: 1px solid #edf1f5;
         }
 
-        .receipt-item-name {
-            font-weight: 700;
-            color: #333;
+        .product-row:last-child {
+            border-bottom: none;
         }
 
-        .receipt-item-details {
-            color: #777;
+        .product-name strong {
+            display: block;
+            color: #173f68;
+            margin-bottom: 6px;
+        }
+
+        .product-name span {
+            color: #718096;
             font-size: 13px;
-            margin-top: 5px;
         }
 
-        .receipt-item-price {
-            color: #641b32;
+        .product-subtotal {
+            color: #245b89;
             font-weight: 700;
             white-space: nowrap;
         }
 
-        .receipt-total-row {
+        .total {
             display: flex;
             justify-content: space-between;
-            gap: 15px;
-            padding: 11px 0;
-            color: #555;
+            align-items: center;
+            border-top: 1px solid #e1e8ef;
+            margin-top: 18px;
+            padding-top: 20px;
+            font-size: 17px;
+            font-weight: 700;
         }
 
-        .receipt-grand-total {
-            border-top: 1px solid #ddd;
-            margin-top: 10px;
-            padding-top: 18px;
-            color: #641b32;
-            font-size: 20px;
-            font-weight: 800;
+        .total strong {
+            font-size: 22px;
+            color: #173f68;
         }
 
-        .receipt-note {
-            background: #fff8ed;
-            border-left: 4px solid #c58a3a;
-            padding: 15px;
-            border-radius: 5px;
-            color: #725326;
+        .payment-note {
+            margin-top: 25px;
+            padding: 17px;
+            border-radius: 8px;
+            background: #f0f6fb;
+            color: #526d86;
             font-size: 14px;
             line-height: 1.6;
-            margin-bottom: 25px;
         }
 
-        .receipt-message {
-            padding: 14px 16px;
-            border-radius: 7px;
-            margin-bottom: 22px;
-            font-size: 14px;
-            line-height: 1.5;
-        }
-
-        .receipt-message.success {
-            background: #eaf7ed;
-            color: #236b35;
-            border: 1px solid #b9dfc1;
-        }
-
-        .receipt-message.error {
-            background: #fff0f0;
-            color: #a12626;
-            border: 1px solid #efc2c2;
-        }
-
-        .receipt-actions {
+        .actions {
             display: flex;
-            justify-content: center;
-            flex-wrap: wrap;
             gap: 12px;
-            margin-top: 28px;
+            margin-top: 30px;
         }
 
-        .receipt-button {
+        .btn {
+            flex: 1;
             display: inline-block;
             text-align: center;
-            padding: 13px 23px;
+            padding: 14px 18px;
             border-radius: 7px;
             text-decoration: none;
             font-weight: 700;
             font-size: 14px;
-            cursor: pointer;
             border: none;
         }
 
-        .receipt-primary {
-            background: #641b32;
-            color: #fff;
+        .btn-primary {
+            background: #245b89;
+            color: #ffffff;
         }
 
-        .receipt-primary:hover {
-            background: #481224;
+        .btn-secondary {
+            background: #edf3f8;
+            color: #245b89;
         }
 
-        .receipt-secondary {
-            background: #f4e9ec;
-            color: #641b32;
+        .btn-payment {
+            background: #1d7655;
+            color: #ffffff;
         }
 
-        .receipt-secondary:hover {
-            background: #ead7dd;
-        }
-
-        .receipt-cancel {
-            background: #fff;
-            color: #b42332;
-            border: 1px solid #b42332;
-        }
-
-        .receipt-cancel:hover {
-            background: #fff0f0;
-        }
-
-        .receipt-footer {
-            text-align: center;
-            margin-top: 25px;
-            color: #888;
-            font-size: 13px;
-        }
-
-        @media (max-width: 600px) {
-            .receipt-page {
-                padding: 20px 12px;
+        @media (max-width: 650px) {
+            .container {
+                width: 94%;
+                margin: 22px auto;
             }
 
-            .receipt-content {
-                padding: 20px;
+            .receipt-body {
+                padding: 21px;
             }
 
-            .receipt-header h1 {
-                font-size: 24px;
-            }
-
-            .receipt-info-grid {
+            .status-grid,
+            .order-info {
                 grid-template-columns: 1fr;
-                gap: 5px;
             }
 
-            .receipt-item {
-                align-items: flex-start;
+            .actions {
+                flex-direction: column;
             }
 
-            .receipt-grand-total {
-                font-size: 18px;
-            }
-        }
-
-        @media print {
-            body {
-                background: #fff !important;
-            }
-
-            .receipt-page {
-                padding: 0;
-                background: #fff;
-            }
-
-            .receipt-container {
-                max-width: 100%;
-            }
-
-            .receipt-header,
-            .receipt-content {
-                box-shadow: none;
-            }
-
-            .receipt-actions,
-            .receipt-footer {
-                display: none !important;
-            }
-
-            .receipt-header {
-                print-color-adjust: exact;
-                -webkit-print-color-adjust: exact;
+            .receipt-heading h1 {
+                font-size: 23px;
             }
         }
     </style>
-
 </head>
 
 <body>
 
-    <main class="receipt-page">
+    <header class="header">
+        <a href="../../index.php" class="brand">
+            <img src="<?= $baseUrl ?>/assets/Embl%C3%A8me%20hexagonal%20du%20lait%20de%20chamelle.png"
+                alt="C.L.C. Logo">
+            <span>C.L.C.</span>
+        </a>
 
-        <div class="receipt-container">
+        <a href="../cart/cart.php" class="back">Back to Cart</a>
+    </header>
 
-            <section class="receipt-header">
+    <main class="container">
 
-                <h1>Thank You for Your Order!</h1>
+        <div class="receipt">
 
-                <p>Here is your order confirmation.</p>
+            <div class="receipt-heading">
+                <h1>Order Confirmation</h1>
+                <p>Thank you for choosing C.L.C. Here are your order details.</p>
+            </div>
 
-            </section>
+            <div class="receipt-body">
 
-            <section class="receipt-content">
-
-                <?php if ($cancelMessage): ?>
-
-                    <div class="receipt-message <?php echo e($cancelMessageType); ?>">
-                        <?php echo e($cancelMessage); ?>
+                <?php if ($errorMessage !== ''): ?>
+                    <div class="message">
+                        <?= e($errorMessage) ?>
                     </div>
-
                 <?php endif; ?>
 
-                <?php if ($checkoutError): ?>
+                <div class="status-grid">
 
-                    <div class="receipt-message error">
-                        <?php echo e($checkoutError); ?>
+                    <div class="status-card">
+                        <span>Order Status</span>
+                        <strong><?= e($orderStatus) ?></strong>
                     </div>
 
-                <?php endif; ?>
-
-                <div class="receipt-section">
-
-                    <h2>Order Information</h2>
-
-                    <div class="receipt-info-grid">
-
-                        <div class="receipt-info">
-                            <span>Order Number</span>
-                            <strong class="receipt-order-number">
-                                <?php echo e($order['order_number']); ?>
-                            </strong>
-                        </div>
-
-                        <div class="receipt-info">
-                            <span>Order Date</span>
-                            <strong>
-                                <?php echo e(date('d M Y, h:i A', strtotime($order['placed_at']))); ?>
-                            </strong>
-                        </div>
-
-                        <div class="receipt-info">
-                            <span>Order Status</span>
-                            <strong class="receipt-status">
-                                <?php echo e($orderStatus); ?>
-                            </strong>
-                        </div>
-
-                        <div class="receipt-info">
-                            <span>Payment Status</span>
-                            <strong class="receipt-status">
-                                <?php echo e($paymentStatus); ?>
-                            </strong>
-                        </div>
-
+                    <div class="status-card">
+                        <span>Payment Status</span>
+                        <strong><?= e($paymentLabel) ?></strong>
                     </div>
 
                 </div>
 
-                <div class="receipt-section">
+                <div class="section">
+                    <h2>Order Information</h2>
 
-                    <h2>Recipient Information</h2>
+                    <div class="order-info">
 
-                    <div class="receipt-info-grid">
-
-                        <div class="receipt-info">
-                            <span>Recipient Name</span>
+                        <div class="info-item">
+                            <span>Order Number</span>
                             <strong>
-                                <?php echo e($order['recipient_name']); ?>
+                                <?= e($order['order_number'] ?: ('CLC-' . $order['order_id'])) ?>
                             </strong>
                         </div>
 
-                        <div class="receipt-info">
-                            <span>Contact Phone</span>
+                        <div class="info-item">
+                            <span>Order Date</span>
+                            <strong><?= e($order['order_date'] ?? '') ?></strong>
+                        </div>
+
+                        <div class="info-item">
+                            <span>Customer</span>
+                            <strong><?= e($order['full_name'] ?? '') ?></strong>
+                        </div>
+
+                        <div class="info-item">
+                            <span>Email</span>
+                            <strong><?= e($order['email'] ?? '') ?></strong>
+                        </div>
+
+                        <div class="info-item">
+                            <span>Phone</span>
+                            <strong><?= e($order['phone'] ?? 'Not provided') ?></strong>
+                        </div>
+
+                        <div class="info-item">
+                            <span>Payment Method</span>
+                            <strong><?= e($order['payment_method'] ?? 'Not available') ?></strong>
+                        </div>
+
+                    </div>
+                </div>
+
+                <div class="section">
+                    <h2>Delivery Information</h2>
+
+                    <div class="order-info">
+
+                        <div class="info-item">
+                            <span>Delivery Address</span>
                             <strong>
-                                <?php echo e($order['contact_phone']); ?>
+                                <?= e($order['delivery_address'] ?: $order['street_address'] ?: 'Not available') ?>
                             </strong>
                         </div>
 
-                        <div class="receipt-info">
-                            <span>Delivery Method</span>
+                        <div class="info-item">
+                            <span>City</span>
+                            <strong><?= e($order['city'] ?? 'Not available') ?></strong>
+                        </div>
+
+                        <div class="info-item">
+                            <span>Region</span>
+                            <strong><?= e($order['region'] ?? 'Not provided') ?></strong>
+                        </div>
+
+                        <div class="info-item">
+                            <span>Country</span>
                             <strong>
-                                <?php echo e($deliveryMethod); ?>
+                                <?= e($order['delivery_country'] ?: $order['country'] ?: 'Not available') ?>
                             </strong>
                         </div>
 
-                        <?php if ($order['delivery_method'] === 'delivery'): ?>
+                        <div class="info-item">
+                            <span>Delivery Status</span>
+                            <strong><?= e(ucfirst((string) ($order['delivery_status'] ?? 'Pending'))) ?></strong>
+                        </div>
 
-                            <div class="receipt-info">
-                                <span>Delivery Address</span>
-                                <strong>
-                                    <?php echo e($order['delivery_address']); ?>
-
-                                    <?php if (!empty($order['city'])): ?>
-                                        , <?php echo e($order['city']); ?>
-                                    <?php endif; ?>
-                                </strong>
+                        <?php if (!empty($order['tracking_number'])): ?>
+                            <div class="info-item">
+                                <span>Tracking Number</span>
+                                <strong><?= e($order['tracking_number']) ?></strong>
                             </div>
-
                         <?php endif; ?>
 
                     </div>
-
-                    <?php if (!empty($order['delivery_notes'])): ?>
-
-                        <div class="receipt-info">
-                            <span>Delivery Instructions</span>
-                            <strong>
-                                <?php echo e($order['delivery_notes']); ?>
-                            </strong>
-                        </div>
-
-                    <?php endif; ?>
-
-                    <?php if (!empty($order['gift_message'])): ?>
-
-                        <div class="receipt-info">
-                            <span>Gift Message</span>
-                            <strong>
-                                <?php echo e($order['gift_message']); ?>
-                            </strong>
-                        </div>
-
-                    <?php endif; ?>
-
                 </div>
 
-                <div class="receipt-section">
+                <div class="section">
+                    <h2>Products Ordered</h2>
 
-                    <h2>Your Purchased Gifts</h2>
+                    <?php if (!empty($items)): ?>
 
-                    <?php foreach ($orderItems as $item): ?>
+                        <?php foreach ($items as $item): ?>
 
-                        <div class="receipt-item">
+                            <div class="product-row">
 
-                            <div>
+                                <div class="product-name">
+                                    <strong><?= e($item['product_name']) ?></strong>
 
-                                <div class="receipt-item-name">
-                                    <?php echo e($item['product_name']); ?>
+                                    <span>
+                                        <?= (int) $item['volume_ml'] ?> ml
+                                        · Quantity: <?= (int) $item['quantity'] ?>
+                                        · <?= formatMoney($item['unit_price']) ?> each
+                                    </span>
                                 </div>
 
-                                <div class="receipt-item-details">
-                                    Quantity:
-                                    <?php echo (int) $item['quantity']; ?>
-
-                                    ×
-
-                                    <?php echo formatMoney($item['unit_price']); ?>
+                                <div class="product-subtotal">
+                                    <?= formatMoney($item['subtotal']) ?>
                                 </div>
 
                             </div>
 
-                            <div class="receipt-item-price">
-                                <?php echo formatMoney($item['line_total']); ?>
-                            </div>
+                        <?php endforeach; ?>
 
-                        </div>
+                    <?php else: ?>
 
-                    <?php endforeach; ?>
+                        <p>No product details are available for this order.</p>
 
-                </div>
+                    <?php endif; ?>
 
-                <div class="receipt-section">
-
-                    <h2>Payment Summary</h2>
-
-                    <div class="receipt-total-row">
-                        <span>Subtotal</span>
-                        <strong>
-                            <?php echo formatMoney($order['subtotal']); ?>
-                        </strong>
-                    </div>
-
-                    <div class="receipt-total-row">
-                        <span>Delivery Fee</span>
-                        <strong>
-                            <?php echo formatMoney($order['delivery_fee']); ?>
-                        </strong>
-                    </div>
-
-                    <div class="receipt-total-row receipt-grand-total">
-                        <span>Total</span>
-                        <strong>
-                            <?php echo formatMoney($order['total_amount']); ?>
-                        </strong>
-                    </div>
-
-                    <div class="receipt-info" style="margin-top: 18px;">
-                        <span>Payment Method</span>
-                        <strong>
-                            <?php echo e($paymentMethod); ?>
-                        </strong>
+                    <div class="total">
+                        <span>Total Amount</span>
+                        <strong><?= formatMoney($order['total_amount']) ?></strong>
                     </div>
 
                 </div>
 
-                <?php if ($order['order_status'] === 'cancelled'): ?>
+                <div class="payment-note">
 
-                    <div class="receipt-message error">
-                        <strong>Order Cancelled</strong><br>
-                        This order has been cancelled.
-                    </div>
+                    <?php if ($paymentStatus === 'successful'): ?>
 
-                <?php elseif (($order['payment_status'] ?? 'pending') !== 'successful'): ?>
+                        Your payment has been verified successfully. Your order is confirmed.
 
-                    <div class="receipt-note">
-                        <strong>Payment Pending</strong><br>
-                        Your order has been recorded, but we have not yet
-                        confirmed your payment. Please complete your payment
-                        to proceed with your order.
-                    </div>
+                    <?php elseif ($paymentStatus === 'failed'): ?>
 
-                <?php endif; ?>
+                        Your payment was not successful. This order has not been marked as paid.
 
-                <div class="receipt-actions">
+                    <?php else: ?>
 
-                    <button type="button" class="receipt-button receipt-primary" onclick="window.print()">
-                        Print Receipt
-                    </button>
+                        Your order has been created, but payment is still pending.
+                        Do not treat this order as paid until the payment is verified.
 
-                    <a href="../shop/gifts.php" class="receipt-button receipt-secondary">
+                        <?php if (!empty($order['transaction_reference'])): ?>
+                            <br><br>
+                            A payment transaction has already been created for this order.
+                            We have not created another transaction.
+                        <?php endif; ?>
+
+                    <?php endif; ?>
+
+                </div>
+
+                <div class="actions">
+
+                    <?php if ($canStartPayment): ?>
+                        <a href="payment.php?order_id=<?= (int) $orderId ?>" class="btn btn-payment">
+                            Proceed to Payment
+                        </a>
+                    <?php endif; ?>
+
+                    <a href="../../index.php" class="btn btn-primary">
                         Continue Shopping
                     </a>
 
-                    <?php if ($canRetryPayment): ?>
-
-                        <a href="payment.php?order_id=<?php echo (int) $orderId; ?>" class="receipt-button receipt-primary">
-                            Retry Payment
-                        </a>
-
-                    <?php endif; ?>
-
-                    <?php if ($canCancel): ?>
-
-                        <form method="POST" action="order_confirmation.php?order_id=<?php echo (int) $orderId; ?>"
-                            onsubmit="return confirm('Are you sure you want to cancel this order? Your gifts will be returned to your cart.');">
-
-                            <input type="hidden" name="csrf_token" value="<?php echo e($_SESSION['csrf_token']); ?>">
-
-                            <button type="submit" name="cancel_order" value="1" class="receipt-button receipt-cancel">
-                                Cancel Order
-                            </button>
-
-                        </form>
-
-                    <?php endif; ?>
+                    <a href="../cart/cart.php" class="btn btn-secondary">
+                        View Cart
+                    </a>
 
                 </div>
 
-            </section>
+            </div>
 
         </div>
 

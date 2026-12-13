@@ -791,10 +791,6 @@ a {
     box-shadow: none !important;
 }
 
-/* =========================================
-   GIFTLY SHOPPING CART
-========================================= */
-
 .cart-header {
     background: #ffffff;
     border-bottom: 1px solid #f0e3e8;
@@ -1204,10 +1200,6 @@ a {
         padding: 17px;
     }
 }
-
-/* =====================================================
-   GIFTLY CHECKOUT PAGE
-===================================================== */
 
 .checkout-header {
     display: flex;

@@ -1,9 +1,14 @@
-
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
 require_once __DIR__ . '/../../controllers/CheckoutController.php';
-require_once __DIR__ . '/../../controllers/CartController.php';
+
+if (empty($_SESSION['customer_id'])) {
+    header('Location: ../login/Login.php');
+    exit;
+}
+
+$checkoutController = new CheckoutController();
 
 function e($value)
 {
@@ -12,54 +17,50 @@ function e($value)
 
 function formatMoney($amount)
 {
-    return 'GH₵ ' . number_format((float) $amount, 2);
+    return 'FCFA ' . number_format((float) $amount, 0, '.', ' ');
 }
 
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-$errorMessage = '';
-$checkoutController = new CheckoutController();
+$csrfToken = $_SESSION['csrf_token'];
 
-// Receive selected gifts from the cart.
+$customer = $checkoutController->getCustomerInformation();
+
+$customerName = $customer['full_name'] ?? '';
+$customerPhone = $customer['phone'] ?? '';
+
 if (
-    $_SERVER['REQUEST_METHOD'] === 'POST'
-    && ($_POST['selection_action'] ?? '') === 'select_items'
+    $_SERVER['REQUEST_METHOD'] === 'POST' &&
+    ($_POST['action'] ?? '') === 'select_items'
 ) {
-    $token = $_POST['csrf_token'] ?? '';
-
     if (
-        !is_string($token)
-        || !hash_equals($_SESSION['csrf_token'], $token)
+        empty($_POST['csrf_token']) ||
+        !hash_equals($csrfToken, $_POST['csrf_token'])
     ) {
-        $_SESSION['checkout_error'] = 'Your session has expired. Please refresh your cart.';
+        $_SESSION['checkout_error'] = 'Your session has expired. Please try again.';
         header('Location: ../cart/cart.php');
         exit;
     }
 
-    $submittedIds = $_POST['selected_item_ids'] ?? [];
+    $selectedIds = $_POST['selected_item_ids'] ?? [];
 
-    if (!is_array($submittedIds) || empty($submittedIds)) {
-        $_SESSION['checkout_error'] = 'Please select at least one gift.';
+    if (!is_array($selectedIds) || empty($selectedIds)) {
+        $_SESSION['checkout_error'] = 'Please select at least one product.';
         header('Location: ../cart/cart.php');
         exit;
     }
 
-    $selectedIds = [];
-
-    foreach ($submittedIds as $id) {
-        $validId = filter_var($id, FILTER_VALIDATE_INT);
-
-        if ($validId && $validId > 0) {
-            $selectedIds[] = (int) $validId;
+    $selectedIds = array_values(array_unique(array_filter(
+        array_map('intval', $selectedIds),
+        function ($id) {
+            return $id > 0;
         }
-    }
-
-    $selectedIds = array_values(array_unique($selectedIds));
+    )));
 
     if (empty($selectedIds)) {
-        $_SESSION['checkout_error'] = 'Please select valid gifts.';
+        $_SESSION['checkout_error'] = 'Please select valid products.';
         header('Location: ../cart/cart.php');
         exit;
     }
@@ -70,93 +71,76 @@ if (
     exit;
 }
 
-// Show any message returned from the cart.
-if (!empty($_SESSION['checkout_error'])) {
-    $errorMessage = $_SESSION['checkout_error'];
-    unset($_SESSION['checkout_error']);
-}
-
-// Process the actual order.
 if (
-    $_SERVER['REQUEST_METHOD'] === 'POST'
-    && !isset($_POST['selection_action'])
+    $_SERVER['REQUEST_METHOD'] === 'POST' &&
+    ($_POST['action'] ?? '') === 'place_order'
 ) {
-    $paymentMethod = $_POST['payment_method'] ?? '';
+    $result = $checkoutController->placeOrder($_POST, $csrfToken);
 
-    // Create the order first.
-    $result = $checkoutController->placeOrder(
-        $_POST,
-        $_POST['csrf_token'] ?? ''
-    );
-
-    if (is_array($result) && !empty($result['success'])) {
-
-        $orderId = (int) $result['order_id'];
-
-        // Cash on Delivery does not need Paystack.
-        if ($paymentMethod === 'cash_on_delivery') {
-            header(
-                'Location: order_confirmation.php?order_id=' . $orderId
-            );
-            exit;
-        }
-
-        // Card and Mobile Money both use Paystack.
-        $paymentResult = $checkoutController->initializePaystackPayment($orderId);
-
-        if (
-            is_array($paymentResult)
-            && !empty($paymentResult['success'])
-            && !empty($paymentResult['authorization_url'])
-        ) {
-            header('Location: ' . $paymentResult['authorization_url']);
-            exit;
-        }
-
-        // Keep the order pending so the customer can retry payment.
-        $_SESSION['checkout_error'] = is_array($paymentResult)
-            ? ($paymentResult['message'] ?? 'Could not start payment. Please try again.')
-            : 'Could not start payment. Please try again.';
-
-        header(
-            'Location: order_confirmation.php?order_id=' . $orderId
-        );
+    if (
+        is_array($result) &&
+        !empty($result['success']) &&
+        !empty($result['order_id'])
+    ) {
+        header('Location: payment.php?order_id=' . (int) $result['order_id']);
         exit;
     }
 
-    if (is_array($result)) {
-        $errorMessage = $result['message'] ?? 'Unable to place your order. Please try again.';
-    } else {
-        $errorMessage = is_string($result)
-            ? $result
-            : 'Unable to place your order. Please try again.';
-    }
+    $_SESSION['checkout_error'] = is_array($result)
+        ? ($result['message'] ?? 'We could not place your order. Please try again.')
+        : (is_string($result) ? $result : 'We could not place your order. Please try again.');
+
+    header('Location: checkout.php');
+    exit;
 }
 
-// Get only the selected gifts, including packaging.
-$selectedDetails = $checkoutController->getSelectedCartDetails();
+$checkoutData = $checkoutController->getSelectedCartDetails();
 
-$cartItems = $selectedDetails['items'] ?? [];
-$cartSummary = $selectedDetails['summary'] ?? [];
-
-$subtotal = (float) ($cartSummary['subtotal'] ?? 0);
-$cartCount = (int) ($cartSummary['total_items'] ?? 0);
-
-$deliveryFee = 0;
-$totalAmount = $subtotal + $deliveryFee;
-
-$isLoggedIn = !empty($_SESSION['customer_id']);
-
-
-$selectedIds = $_SESSION['selected_cart_item_ids'] ?? [];
-
-if (
-    $isLoggedIn
-    && !empty($selectedIds)
-    && count($cartItems) !== count($selectedIds)
-) {
-    $errorMessage = 'Some selected gifts are no longer available in your cart. Please return to your cart and select your gifts again.';
+if (isset($checkoutData['items']) && is_array($checkoutData['items'])) {
+    $items = $checkoutData['items'];
+} else {
+    $items = is_array($checkoutData) ? $checkoutData : [];
 }
+
+if (empty($items)) {
+    unset($_SESSION['selected_cart_item_ids']);
+
+    $_SESSION['checkout_error'] =
+        'Your selected products are no longer available. Please select them again.';
+
+    header('Location: ../cart/cart.php');
+    exit;
+}
+
+$subtotal = 0;
+$totalVolumeMl = 0;
+
+foreach ($items as $item) {
+    $quantity = (int) ($item['quantity'] ?? 0);
+    $volume = (int) ($item['volume_ml'] ?? 0);
+
+    $subtotal += (float) ($item['line_total'] ?? (
+        (float) ($item['price'] ?? 0) * $quantity
+    ));
+
+    $totalVolumeMl += $volume * $quantity;
+}
+
+$totalLitres = $totalVolumeMl / 1000;
+
+$deliveryFee = $totalVolumeMl >= 3000 ? 0 : 500;
+
+$errorMessage = $_SESSION['checkout_error'] ?? '';
+unset($_SESSION['checkout_error']);
+
+$baseUrl = '/~fatma.abdourahmane/clc';
+
+$agadezPhone = '22788125682';
+$tchirozerinePhone = '22786141635';
+
+$whatsappMessage = rawurlencode(
+    'Hello C.L.C., I would like to order camel milk. I am outside Agadez and Tchirozérine. Please inform me about delivery availability and shipping costs.'
+);
 
 ?>
 
@@ -167,445 +151,946 @@ if (
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>Checkout | Giftly</title>
-
-    <link rel="stylesheet" href="/~fatma.abdourahmane/Giftly/assets/css/style.css?v=5">
-    <link rel="stylesheet" href="/~fatma.abdourahmane/Giftly/assets/css/checkout.css?v=1">
+    <title>Checkout | C.L.C.</title>
 
     <style>
-        .checkout-item {
-            padding: 15px 0;
-            border-bottom: 1px solid #eee;
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
         }
 
-        .checkout-item-main {
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f7fb;
+            color: #172b4d;
+        }
+
+        .header {
+            background: #ffffff;
+            padding: 18px 6%;
             display: flex;
+            align-items: center;
             justify-content: space-between;
-            gap: 15px;
-            align-items: flex-start;
+            border-bottom: 1px solid #e7edf4;
         }
 
-        .checkout-item-details {
+        .brand {
             display: flex;
-            flex-direction: column;
-            gap: 5px;
-        }
-
-        .checkout-item-details span {
-            color: #777;
-            font-size: 13px;
-        }
-
-        .checkout-item-prices {
-            margin-top: 10px;
-            padding-left: 10px;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-            font-size: 13px;
-            color: #777;
-        }
-
-        .checkout-item-prices div {
-            display: flex;
-            justify-content: space-between;
+            align-items: center;
             gap: 12px;
+            color: #173f68;
+            font-size: 21px;
+            font-weight: 700;
+            text-decoration: none;
         }
 
-        .checkout-item-prices .item-total-line {
-            color: #7b263b;
+        .brand img {
+            width: 48px;
+            height: 48px;
+            object-fit: contain;
+        }
+
+        .header a.back {
+            color: #245b89;
+            text-decoration: none;
+            font-weight: 600;
+        }
+
+        .container {
+            width: 90%;
+            max-width: 1150px;
+            margin: 40px auto;
+        }
+
+        .page-heading {
+            margin-bottom: 28px;
+        }
+
+        .page-heading h1 {
+            font-size: 30px;
+            margin-bottom: 8px;
+            color: #173f68;
+        }
+
+        .page-heading p {
+            color: #718096;
+            font-size: 15px;
+        }
+
+        .error-message {
+            background: #fff0f0;
+            border: 1px solid #f2c4c4;
+            color: #a12626;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-bottom: 22px;
+        }
+
+        .checkout-layout {
+            display: grid;
+            grid-template-columns: 1.5fr 1fr;
+            gap: 25px;
+            align-items: start;
+        }
+
+        .panel {
+            background: #ffffff;
+            padding: 28px;
+            border-radius: 12px;
+            box-shadow: 0 4px 18px rgba(20, 55, 90, 0.06);
+        }
+
+        .panel h2 {
+            color: #173f68;
+            font-size: 20px;
+            margin-bottom: 22px;
+        }
+
+        .section-description {
+            color: #718096;
+            font-size: 13px;
+            line-height: 1.6;
+            margin-top: -13px;
+            margin-bottom: 19px;
+        }
+
+        .customer-card {
+            background: #f3f8fc;
+            border: 1px solid #dce8f2;
+            border-radius: 9px;
+            padding: 17px;
+            margin-bottom: 25px;
+        }
+
+        .customer-card .customer-name {
+            font-size: 16px;
             font-weight: 700;
-            padding-top: 6px;
-            border-top: 1px solid #eee;
+            color: #173f68;
+            margin-bottom: 6px;
+        }
+
+        .customer-card .account-note {
+            font-size: 12px;
+            color: #718096;
+        }
+
+        .form-group {
+            margin-bottom: 19px;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 8px;
+            color: #344b63;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .form-group input,
+        .form-group select {
+            width: 100%;
+            padding: 13px 14px;
+            border: 1px solid #d8e1eb;
+            border-radius: 7px;
+            font-size: 15px;
+            outline: none;
+            background: #ffffff;
+            color: #344b63;
+        }
+
+        .form-group input:focus,
+        .form-group select:focus {
+            border-color: #3679ad;
+            box-shadow: 0 0 0 3px rgba(54, 121, 173, 0.10);
+        }
+
+        .form-group input[readonly] {
+            background: #f3f8fc;
+            color: #526d86;
+            cursor: default;
+        }
+
+        .form-help {
+            color: #8190a1;
+            font-size: 12px;
+            margin-top: 7px;
+            line-height: 1.5;
+        }
+
+        .delivery-policy {
+            background: #f3f8fc;
+            border: 1px solid #dce8f2;
+            border-radius: 9px;
+            padding: 17px;
+            margin: 20px 0 25px;
+            line-height: 1.7;
+            font-size: 13px;
+            color: #526d86;
+        }
+
+        .delivery-policy strong {
+            color: #173f68;
+        }
+
+        .delivery-status {
+            padding: 15px;
+            border-radius: 8px;
+            margin: 18px 0;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        .delivery-status.neutral {
+            background: #f0f6fb;
+            border: 1px solid #dce8f2;
+            color: #526d86;
+        }
+
+        .delivery-status.success {
+            background: #edf8f1;
+            border: 1px solid #c9e8d3;
+            color: #236b43;
+        }
+
+        .delivery-status.warning {
+            background: #fff7e8;
+            border: 1px solid #f0dfb7;
+            color: #805b16;
+        }
+
+        .whatsapp-section {
+            display: none;
+            background: #fff7e8;
+            border: 1px solid #f0dfb7;
+            border-radius: 9px;
+            padding: 18px;
+            margin: 18px 0;
+        }
+
+        .whatsapp-section h3 {
+            color: #805b16;
+            font-size: 16px;
+            margin-bottom: 8px;
+        }
+
+        .whatsapp-section p {
+            color: #705d3c;
+            font-size: 13px;
+            line-height: 1.6;
+            margin-bottom: 14px;
+        }
+
+        .whatsapp-link {
+            display: block;
+            text-align: center;
+            padding: 12px 15px;
+            border-radius: 7px;
+            background: #245b89;
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 700;
+            text-decoration: none;
+            margin-top: 9px;
+        }
+
+        .whatsapp-link:hover {
+            background: #173f68;
+        }
+
+        .payment-option {
+            border: 1px solid #b9d3e7;
+            border-radius: 9px;
+            padding: 19px;
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-bottom: 12px;
+            background: #f3f8fc;
+        }
+
+        .payment-option input {
+            accent-color: #245b89;
+            width: 18px;
+            height: 18px;
+            flex-shrink: 0;
+        }
+
+        .payment-option strong {
+            display: block;
+            margin-bottom: 5px;
+            color: #173f68;
+            font-size: 16px;
+        }
+
+        .payment-option small {
+            color: #718096;
+            line-height: 1.5;
+        }
+
+        .etranpay-label {
+            display: inline-block;
+            margin-bottom: 6px;
+            color: #1d7655;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+
+        .product-item {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            padding: 15px 0;
+            border-bottom: 1px solid #edf1f5;
+        }
+
+        .product-item:first-of-type {
+            padding-top: 0;
+        }
+
+        .product-item:last-child {
+            border-bottom: none;
+        }
+
+        .product-image {
+            width: 72px;
+            height: 72px;
+            border-radius: 8px;
+            object-fit: cover;
+            background: #edf3f8;
+        }
+
+        .product-details {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .product-details strong {
+            display: block;
+            color: #173f68;
+            margin-bottom: 5px;
+        }
+
+        .product-details span {
+            font-size: 13px;
+            color: #718096;
+        }
+
+        .product-price {
+            font-weight: 700;
+            color: #245b89;
+            white-space: nowrap;
+        }
+
+        .summary-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            padding: 12px 0;
+            border-top: 1px solid #edf1f5;
+            font-size: 14px;
+            color: #526d86;
+        }
+
+        .summary-row strong {
+            color: #173f68;
+            white-space: nowrap;
+        }
+
+        .summary-row.delivery strong {
+            color: #245b89;
+        }
+
+        .summary-row.delivery.free strong {
+            color: #1d7655;
+        }
+
+        .total-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-top: 1px solid #e5ebf1;
+            margin-top: 8px;
+            padding-top: 20px;
+            font-size: 17px;
+            font-weight: 700;
+        }
+
+        .total-row strong {
+            color: #173f68;
+            font-size: 21px;
+        }
+
+        .notice {
+            margin-top: 18px;
+            padding: 15px;
+            background: #f0f6fb;
+            border-radius: 7px;
+            color: #526d86;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        /* Checkout action buttons */
+
+        .checkout-actions {
+            display: flex;
+            gap: 12px;
+            margin-top: 22px;
+        }
+
+        .cancel-order-btn {
+            flex: 1;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 15px 20px;
+            border: 1px solid #d1d5db;
+            border-radius: 7px;
+            background: #ffffff;
+            color: #475569;
+            text-decoration: none;
+            font-size: 15px;
+            font-weight: 700;
+            transition: background 0.2s, border-color 0.2s;
+        }
+
+        .cancel-order-btn:hover {
+            background: #f1f5f9;
+            border-color: #94a3b8;
+        }
+
+        .place-order-btn {
+            flex: 2;
+            width: 100%;
+            border: none;
+            border-radius: 7px;
+            padding: 15px;
+            background: #245b89;
+            color: #ffffff;
+            font-size: 16px;
+            font-weight: 700;
+            cursor: pointer;
+            margin-top: 0;
+            transition: background 0.2s;
+        }
+
+        .place-order-btn:hover:not(:disabled) {
+            background: #173f68;
+        }
+
+        .place-order-btn:disabled {
+            background: #aab8c5;
+            cursor: not-allowed;
+        }
+
+        .secure-note {
+            text-align: center;
+            margin-top: 13px;
+            color: #8190a1;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+
+        @media (max-width: 800px) {
+            .checkout-layout {
+                grid-template-columns: 1fr;
+            }
+
+            .container {
+                width: 94%;
+                margin: 25px auto;
+            }
+
+            .panel {
+                padding: 20px;
+            }
+
+            .page-heading h1 {
+                font-size: 25px;
+            }
+        }
+
+        @media (max-width: 450px) {
+            .product-item {
+                flex-wrap: wrap;
+            }
+
+            .product-price {
+                margin-left: 87px;
+            }
+
+            .checkout-actions {
+                flex-direction: column-reverse;
+            }
+
+            .cancel-order-btn,
+            .place-order-btn {
+                width: 100%;
+                min-height: 48px;
+            }
         }
     </style>
 </head>
 
 <body>
 
-<header class="checkout-header">
+    <header class="header">
+        <a href="../../index.php" class="brand">
+            <img src="<?= $baseUrl ?>/assets/Embl%C3%A8me%20hexagonal%20du%20lait%20de%20chamelle.png"
+                alt="C.L.C. Logo">
+            <span>C.L.C.</span>
+        </a>
 
-    <a href="../home/Home.php" class="checkout-logo">
-        Giftly
-        <span>Where Every Gift Tells a Story.</span>
-    </a>
+        <a href="../cart/cart.php" class="back">Back to Cart</a>
+    </header>
 
-    <nav>
-        <a href="../shop/gifts.php">Continue Shopping</a>
-        <a href="../cart/cart.php">My Cart</a>
-    </nav>
+    <main class="container">
 
-</header>
-
-<main class="checkout-container">
-
-    <div class="checkout-heading">
-        <p>ALMOST THERE</p>
-        <h1>Complete Your Order</h1>
-        <span>Provide your details to complete your purchase.</span>
-    </div>
-
-    <?php if ($errorMessage !== ''): ?>
-
-        <div class="checkout-error">
-            <?php echo e($errorMessage); ?>
+        <div class="page-heading">
+            <h1>Checkout</h1>
+            <p>
+                Confirm your contact details, provide your delivery location
+                and review your order.
+            </p>
         </div>
 
-    <?php endif; ?>
+        <?php if (!empty($errorMessage)): ?>
+            <div class="error-message">
+                <?= e($errorMessage) ?>
+            </div>
+        <?php endif; ?>
 
-    <?php if (!$isLoggedIn): ?>
+        <div class="checkout-layout">
 
-        <section class="empty-checkout">
+            <section class="panel">
 
-            <h2>Sign in to complete your order</h2>
+                <form method="POST" action="checkout.php" id="checkoutForm">
 
-            <p>
-                Your selected gifts are ready.
-                Sign in or create an account to continue.
-            </p>
+                    <input type="hidden" name="action" value="place_order">
+                    <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
 
-            <a href="../login/login.php">Sign In</a>
+                    <h2>Customer Information</h2>
 
-            <a href="../register/register.php">Create Account</a>
+                    <div class="customer-card">
+                        <div class="customer-name">
+                            <?= e($customerName) ?>
+                        </div>
 
-            <a href="../cart/cart.php">Return to Cart</a>
-
-        </section>
-
-    <?php elseif (empty($cartItems) || count($cartItems) !== count($selectedIds)): ?>
-
-        <section class="empty-checkout">
-
-            <h2>No valid gifts selected</h2>
-
-            <p>
-                Please return to your cart and select the gifts
-                you want to purchase.
-            </p>
-
-            <a href="../cart/cart.php">Return to Cart</a>
-
-        </section>
-
-    <?php else: ?>
-
-        <form method="POST" action="checkout.php" class="checkout-form">
-
-            <input
-                type="hidden"
-                name="csrf_token"
-                value="<?php echo e($_SESSION['csrf_token']); ?>"
-            >
-
-            <div class="checkout-layout">
-
-                <!-- CUSTOMER AND DELIVERY DETAILS -->
-                <section class="checkout-details">
-
-                    <div class="checkout-card">
-
-                        <h2>Recipient Information</h2>
-
-                        <label for="recipient_name">
-                            Recipient's Full Name
-                        </label>
-
-                        <input
-                            type="text"
-                            id="recipient_name"
-                            name="recipient_name"
-                            maxlength="120"
-                            required
-                            value="<?php echo e($_POST['recipient_name'] ?? ''); ?>"
-                        >
-
-                        <label for="contact_phone">
-                            Contact Phone
-                        </label>
-
-                        <input
-                            type="tel"
-                            id="contact_phone"
-                            name="contact_phone"
-                            maxlength="20"
-                            required
-                            value="<?php echo e($_POST['contact_phone'] ?? ''); ?>"
-                        >
-
+                        <div class="account-note">
+                            Customer name retrieved from your C.L.C. account.
+                        </div>
                     </div>
 
-                    <div class="checkout-card">
+                    <div class="form-group">
+                        <label for="delivery_phone">Phone Number</label>
 
-                        <h2>Delivery Method</h2>
+                        <input type="tel" id="delivery_phone" name="delivery_phone" value="<?= e($customerPhone) ?>"
+                            placeholder="Enter your delivery phone number" maxlength="30" required>
+                    </div>
 
-                        <label class="option">
+                    <h2 style="margin-top: 28px;">Delivery Information</h2>
 
-                            <input
-                                type="radio"
-                                name="delivery_method"
-                                value="delivery"
-                                <?php echo ($_POST['delivery_method'] ?? 'delivery') === 'delivery' ? 'checked' : ''; ?>
-                            >
+                    <div class="section-description">
+                        Online delivery is currently available in Agadez and Tchirozérine, Niger.
+                    </div>
 
-                            Home Delivery
+                    <div class="form-group">
+                        <label for="delivery_country">Country</label>
 
-                        </label>
+                        <input type="text" id="delivery_country" name="delivery_country" value="Niger" readonly>
 
-                        <label class="option">
+                        <div class="form-help">
+                            C.L.C. currently provides online checkout in Niger.
+                        </div>
+                    </div>
 
-                            <input
-                                type="radio"
-                                name="delivery_method"
-                                value="pickup"
-                                <?php echo ($_POST['delivery_method'] ?? '') === 'pickup' ? 'checked' : ''; ?>
-                            >
+                    <div class="form-group">
+                        <label for="region">Region</label>
 
-                            Store Pickup
+                        <input type="text" id="region" name="region" value="Agadez" readonly>
+                    </div>
 
-                        </label>
+                    <div class="form-group">
+                        <label for="city">Town</label>
 
-                        <div id="delivery-fields">
+                        <select id="city" name="city" required>
+                            <option value="">Select your town</option>
+                            <option value="Agadez">Agadez</option>
+                            <option value="Tchirozerine">Tchirozérine</option>
+                            <option value="Other">Other location</option>
+                        </select>
 
-                            <label for="delivery_address">
-                                Delivery Address
-                            </label>
+                        <div class="form-help">
+                            Select your town. If your location is not listed,
+                            contact C.L.C. to discuss delivery arrangements.
+                        </div>
+                    </div>
 
-                            <textarea
-                                id="delivery_address"
-                                name="delivery_address"
-                                rows="3"
-                            ><?php echo e($_POST['delivery_address'] ?? ''); ?></textarea>
+                    <div class="delivery-policy">
 
-                            <label for="city">City</label>
+                        <strong>Delivery Policy</strong>
+                        <br>
 
-                            <input
-                                type="text"
-                                id="city"
-                                name="city"
-                                maxlength="80"
-                                value="<?php echo e($_POST['city'] ?? ''); ?>"
-                            >
+                        Delivery in Agadez and Tchirozérine costs FCFA 500
+                        for orders below 3 litres. Delivery is free for
+                        orders of 3 litres or more.
+
+                        <br>
+
+                        Other locations: contact C.L.C. to discuss delivery
+                        availability and shipping costs.
+
+                        <div id="deliveryStatus" class="delivery-status neutral">
+                            Select your town to calculate the delivery fee.
+                        </div>
+
+                        <div id="whatsappSection" class="whatsapp-section">
+
+                            <h3>Delivery outside our supported towns</h3>
+
+                            <p>
+                                Online checkout is not available for this location yet.
+                                Please contact C.L.C. on WhatsApp to discuss delivery
+                                availability and shipping costs before placing an order.
+                            </p>
+
+                            <a class="whatsapp-link"
+                                href="https://wa.me/<?= e($agadezPhone) ?>?text=<?= e($whatsappMessage) ?>"
+                                target="_blank" rel="noopener noreferrer">
+                                Contact C.L.C. Agadez — +227 88 12 56 82
+                            </a>
+
+                            <a class="whatsapp-link"
+                                href="https://wa.me/<?= e($tchirozerinePhone) ?>?text=<?= e($whatsappMessage) ?>"
+                                target="_blank" rel="noopener noreferrer">
+                                Contact C.L.C. Tchirozérine — +227 86 14 16 35
+                            </a>
 
                         </div>
 
-                        <label for="delivery_notes">
-                            Delivery Instructions (Optional)
+                    </div>
+
+                    <div id="paymentSection">
+
+                        <h2 style="margin-top: 28px;">Payment Method</h2>
+
+                        <label class="payment-option">
+
+                            <input type="radio" name="payment_method" value="EtranPay" checked required>
+
+                            <span>
+                                <span class="etranpay-label">ONLINE PAYMENT</span>
+
+                                <strong>EtranPay</strong>
+
+                                <small>
+                                    Pay securely using the EtranPay payment page.
+                                    Your payment will be processed in FCFA (XOF).
+                                </small>
+                            </span>
+
                         </label>
 
-                        <textarea
-                            id="delivery_notes"
-                            name="delivery_notes"
-                            rows="2"
-                            maxlength="255"
-                        ><?php echo e($_POST['delivery_notes'] ?? ''); ?></textarea>
-
-                        <label for="gift_message">
-                            Gift Message (Optional)
-                        </label>
-
-                        <textarea
-                            id="gift_message"
-                            name="gift_message"
-                            rows="3"
-                            maxlength="255"
-                            placeholder="Write a special message..."
-                        ><?php echo e($_POST['gift_message'] ?? ''); ?></textarea>
+                        <div class="notice">
+                            <strong>Payment currency: FCFA (XOF)</strong>
+                            <br>
+                            Your order total includes the applicable delivery fee.
+                            EtranPay will receive the full amount in XOF.
+                            You will be redirected to the EtranPay payment page
+                            after placing your order.
+                        </div>
 
                     </div>
 
-                    <div class="checkout-card">
+                    <div class="policy-consent"
+                        style="margin: 24px 0 18px; padding: 16px; border: 1px solid #d9e0ef; border-radius: 10px; background: #f7f9fd;">
 
-                        <h2>Payment Method</h2>
+                        <label for="accept_policies"
+                            style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; line-height: 1.6;">
 
-                        <p>
-                            Choose how you would like to pay securely through Paystack.
-                        </p>
+                            <input type="checkbox" name="accept_policies" id="accept_policies" value="1" required
+                                style="margin-top: 5px; width: 17px; height: 17px; flex-shrink: 0;">
 
-                        <label class="option">
-
-                            <input
-                                type="radio"
-                                name="payment_method"
-                                value="mobile_money"
-                                required
-                                <?php echo ($_POST['payment_method'] ?? 'mobile_money') === 'mobile_money' ? 'checked' : ''; ?>
-                            >
-
-                            Mobile Money
-
-                        </label>
-
-                        <label class="option">
-
-                            <input
-                                type="radio"
-                                name="payment_method"
-                                value="card"
-                                required
-                                <?php echo ($_POST['payment_method'] ?? '') === 'card' ? 'checked' : ''; ?>
-                            >
-
-                            Debit / Credit Card
+                            <span>
+                                I have read and agree to the
+                                <a href="../policies/terms.php" target="_blank" rel="noopener noreferrer">
+                                    Terms and Conditions
+                                </a>
+                                and
+                                <a href="../policies/privacy.php" target="_blank" rel="noopener noreferrer">
+                                    Privacy Policy
+                                </a>.
+                            </span>
 
                         </label>
 
-                        <label class="option">
-
-                            <input
-                                type="radio"
-                                name="payment_method"
-                                value="cash_on_delivery"
-                                required
-                                <?php echo ($_POST['payment_method'] ?? '') === 'cash_on_delivery' ? 'checked' : ''; ?>
-                            >
-
-                            Cash on Delivery
-
-                        </label>
+                        <small style="display: block; margin: 8px 0 0 27px; color: #64748b;">
+                            You must accept both policies before placing your order.
+                        </small>
 
                     </div>
 
-                </section>
+                    <div class="checkout-actions">
 
-                <!-- ORDER SUMMARY -->
-                <aside class="checkout-summary">
+                        <a href="../cart/cart.php" class="cancel-order-btn">
+                            Cancel
+                        </a>
 
-                    <h2>Your Selected Gifts</h2>
+                        <button type="submit" class="place-order-btn" id="placeOrderButton" disabled>
+                            Place Order &amp; Continue to Payment
+                        </button>
 
-                    <p>
-                        <?php echo $cartCount; ?>
-                        selected gift(s)
+                    </div>
+
+                    <p class="secure-note" id="secureNote">
+                        Your order will be created first. You will then be
+                        redirected to EtranPay to complete your payment.
                     </p>
 
-                    <?php foreach ($cartItems as $item): ?>
+                </form>
 
-                        <?php
-                        $quantity = (int) $item['quantity'];
-                        $productUnitPrice = (float) $item['price'];
-                        $packagingUnitPrice = (float) ($item['packaging_price'] ?? 0);
+            </section>
 
-                        $productTotal = $productUnitPrice * $quantity;
-                        $packagingTotal = $packagingUnitPrice * $quantity;
-                        $itemTotal = (float) $item['line_total'];
-                        ?>
+            <aside class="panel">
 
-                        <div class="checkout-item">
+                <h2>Your Order</h2>
 
-                            <div class="checkout-item-main">
+                <?php foreach ($items as $item): ?>
 
-                                <div class="checkout-item-details">
+                    <?php
+                    $volume = (int) ($item['volume_ml'] ?? 0);
 
-                                    <strong>
-                                        <?php echo e($item['product_name']); ?>
-                                    </strong>
+                    $imagePath = trim(
+                        (string) ($item['product_image'] ?? '')
+                    );
 
-                                    <span>
-                                        Quantity: <?php echo $quantity; ?>
-                                    </span>
+                    if ($imagePath !== '') {
+                        $imageUrl = $baseUrl . '/assets/' .
+                            rawurlencode(basename($imagePath));
+                    } elseif ($volume === 500) {
+                        $imageUrl = $baseUrl .
+                            '/assets/Small%20alone%20in%20house.jpeg';
+                    } else {
+                        $imageUrl = $baseUrl .
+                            '/assets/Big%20alone%20in%20house.jpeg';
+                    }
 
-                                    <?php if (!empty($item['packaging_name'])): ?>
+                    $quantity = (int) ($item['quantity'] ?? 0);
 
-                                        <span>
-                                            Packaging: <?php echo e($item['packaging_name']); ?>
-                                        </span>
+                    $lineTotal = (float) ($item['line_total'] ?? (
+                        (float) ($item['price'] ?? 0) * $quantity
+                    ));
+                    ?>
 
-                                    <?php else: ?>
+                    <div class="product-item">
 
-                                        <span>No packaging</span>
+                        <img src="<?= e($imageUrl) ?>" alt="<?= e($item['product_name'] ?? 'Fresh Camel Milk') ?>"
+                            class="product-image" onerror="this.style.display='none';">
 
-                                    <?php endif; ?>
+                        <div class="product-details">
 
-                                </div>
+                            <strong>
+                                <?= e($item['product_name'] ?? 'Fresh Camel Milk') ?>
+                            </strong>
 
-                                <strong>
-                                    <?php echo formatMoney($itemTotal); ?>
-                                </strong>
-
-                            </div>
-
-                            <div class="checkout-item-prices">
-
-                                <div>
-                                    <span>Gift price</span>
-                                    <span><?php echo formatMoney($productTotal); ?></span>
-                                </div>
-
-                                <div>
-                                    <span>Packaging</span>
-                                    <span><?php echo formatMoney($packagingTotal); ?></span>
-                                </div>
-
-                                <div class="item-total-line">
-                                    <span>Item total</span>
-                                    <span><?php echo formatMoney($itemTotal); ?></span>
-                                </div>
-
-                            </div>
+                            <span>
+                                <?= $volume > 0 ? number_format($volume) . ' ml' : '' ?>
+                                · Quantity: <?= $quantity ?>
+                            </span>
 
                         </div>
 
-                    <?php endforeach; ?>
-
-                    <div class="checkout-total">
-
-                        <span>Subtotal</span>
-
-                        <strong>
-                            <?php echo formatMoney($subtotal); ?>
-                        </strong>
+                        <div class="product-price">
+                            <?= formatMoney($lineTotal) ?>
+                        </div>
 
                     </div>
 
-                    <div class="checkout-total">
+                <?php endforeach; ?>
 
-                        <span>Delivery Fee</span>
+                <div class="summary-row">
+                    <span>Total milk quantity</span>
+                    <strong>
+                        <?= number_format($totalLitres, 2) ?> litres
+                    </strong>
+                </div>
 
-                        <strong>
-                            <?php echo formatMoney($deliveryFee); ?>
-                        </strong>
+                <div class="summary-row">
+                    <span>Products subtotal</span>
+                    <strong><?= formatMoney($subtotal) ?></strong>
+                </div>
 
-                    </div>
+                <div class="summary-row delivery" id="deliveryFeeRow">
+                    <span>Delivery fee</span>
+                    <strong id="deliveryFeeAmount">To be calculated</strong>
+                </div>
 
-                    <div class="checkout-grand-total">
+                <div class="total-row">
+                    <span>Total</span>
+                    <strong id="orderTotal">To be calculated</strong>
+                </div>
 
-                        <span>Total</span>
+                <div class="notice">
+                    Only the products you selected in your cart are included
+                    in this order. Other cart items will remain in your cart.
+                </div>
 
-                        <strong>
-                            <?php echo formatMoney($totalAmount); ?>
-                        </strong>
+            </aside>
 
-                    </div>
+        </div>
 
-                    <button
-                        type="submit"
-                        class="place-order-button"
-                    >
-                        Place Order
-                    </button>
+    </main>
 
-                    <a href="../cart/cart.php" class="back-to-cart">
-                        Back to Cart
-                    </a>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
 
-                </aside>
+            const form = document.getElementById('checkoutForm');
 
-            </div>
+            const cityInput = document.getElementById('city');
+            const phoneInput = document.getElementById('delivery_phone');
 
-        </form>
+            const deliveryStatus = document.getElementById('deliveryStatus');
+            const whatsappSection = document.getElementById('whatsappSection');
 
-    <?php endif; ?>
+            const paymentSection = document.getElementById('paymentSection');
+            const placeOrderButton = document.getElementById('placeOrderButton');
+            const secureNote = document.getElementById('secureNote');
 
-</main>
+            const deliveryFeeAmount = document.getElementById('deliveryFeeAmount');
+            const deliveryFeeRow = document.getElementById('deliveryFeeRow');
+            const orderTotal = document.getElementById('orderTotal');
 
-<footer class="checkout-footer">
+            const subtotal = <?= json_encode((float) $subtotal) ?>;
+            const totalVolumeMl = <?= json_encode((int) $totalVolumeMl) ?>;
 
-    <p>
-        © <?php echo date('Y'); ?> Giftly. Where Every Gift Tells a Story.
-    </p>
+            function money(amount) {
+                return 'FCFA ' + Math.round(amount).toLocaleString('fr-FR');
+            }
 
-</footer>
+            function updateDeliveryInformation() {
 
-<script src="checkout.js"></script>
+                const city = cityInput.value;
+
+                const isSupportedTown =
+                    city === 'Agadez' || city === 'Tchirozerine';
+
+                const isOtherLocation = city === 'Other';
+
+                const citySelected = city !== '';
+                const phoneValid = phoneInput.value.trim().length >= 7;
+
+                if (isSupportedTown) {
+
+                    const fee = totalVolumeMl >= 3000 ? 0 : 500;
+                    const total = subtotal + fee;
+
+                    whatsappSection.style.display = 'none';
+                    paymentSection.style.display = 'block';
+                    placeOrderButton.style.display = 'block';
+                    secureNote.style.display = 'block';
+
+                    deliveryFeeAmount.textContent =
+                        fee === 0 ? 'FREE' : money(fee);
+
+                    deliveryFeeRow.classList.toggle('free', fee === 0);
+
+                    orderTotal.textContent = money(total);
+
+                    const detailsValid = citySelected && phoneValid;
+
+                    placeOrderButton.disabled = !detailsValid;
+
+                    deliveryStatus.className = detailsValid
+                        ? 'delivery-status success'
+                        : 'delivery-status neutral';
+
+                    if (fee === 0) {
+                        deliveryStatus.innerHTML =
+                            '<strong>Free delivery!</strong><br>' +
+                            'Your order qualifies for free delivery.';
+                    } else {
+                        deliveryStatus.innerHTML =
+                            '<strong>Delivery fee: FCFA 500</strong><br>' +
+                            'A delivery fee applies to orders below 3 litres.';
+                    }
+
+                    if (!detailsValid) {
+                        deliveryStatus.innerHTML +=
+                            '<br><br>Please provide a valid phone number to continue.';
+                    }
+
+                    return;
+                }
+
+                if (isOtherLocation) {
+
+                    whatsappSection.style.display = 'block';
+                    paymentSection.style.display = 'none';
+                    placeOrderButton.style.display = 'none';
+                    placeOrderButton.disabled = true;
+                    secureNote.style.display = 'none';
+
+                    deliveryFeeAmount.textContent = 'To be discussed';
+                    deliveryFeeRow.classList.remove('free');
+
+                    orderTotal.textContent = 'To be confirmed';
+
+                    deliveryStatus.className = 'delivery-status warning';
+                    deliveryStatus.innerHTML =
+                        '<strong>Delivery arrangement required.</strong><br>' +
+                        'Please contact C.L.C. on WhatsApp to confirm delivery availability and shipping costs.';
+
+                    return;
+                }
+
+                // No town has been selected yet.
+                whatsappSection.style.display = 'none';
+                paymentSection.style.display = 'block';
+                placeOrderButton.style.display = 'block';
+                placeOrderButton.disabled = true;
+                secureNote.style.display = 'block';
+
+                deliveryFeeAmount.textContent = 'To be calculated';
+                deliveryFeeRow.classList.remove('free');
+
+                orderTotal.textContent = 'To be calculated';
+
+                deliveryStatus.className = 'delivery-status neutral';
+                deliveryStatus.textContent =
+                    'Select Agadez or Tchirozérine to calculate your delivery fee.';
+            }
+
+            cityInput.addEventListener('change', updateDeliveryInformation);
+            phoneInput.addEventListener('input', updateDeliveryInformation);
+
+            form.addEventListener('submit', function (event) {
+
+                updateDeliveryInformation();
+
+                if (
+                    cityInput.value !== 'Agadez' &&
+                    cityInput.value !== 'Tchirozerine'
+                ) {
+                    event.preventDefault();
+                    alert('Please select Agadez or Tchirozérine for online checkout.');
+                    return;
+                }
+
+                if (phoneInput.value.trim().length < 7) {
+                    event.preventDefault();
+                    alert('Please provide a valid delivery phone number.');
+                }
+
+            });
+
+            updateDeliveryInformation();
+
+        });
+    </script>
 
 </body>
+
 </html>

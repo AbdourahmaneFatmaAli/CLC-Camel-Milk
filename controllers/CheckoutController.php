@@ -1,7 +1,7 @@
 <?php
 
 require_once __DIR__ . '/../config/db.php';
-require_once __DIR__ . '/../config/payment.php';
+require_once __DIR__ . '/EtranPayController.php';
 
 class CheckoutController
 {
@@ -28,31 +28,97 @@ class CheckoutController
             && hash_equals($_SESSION['csrf_token'], $token);
     }
 
+    private function normalizeRegion($region)
+    {
+        $region = strtolower(trim((string) $region));
+
+        return str_replace(
+            ['é', 'è', 'ê', 'ë', ' ', '-', '_'],
+            ['e', 'e', 'e', 'e', '', '', ''],
+            $region
+        );
+    }
+
+    private function isSupportedDeliveryArea($city, $region, $country)
+    {
+        $normalizedCity = $this->normalizeRegion($city);
+        $normalizedRegion = $this->normalizeRegion($region);
+        $normalizedCountry = strtolower(trim((string) $country));
+
+        return $normalizedCountry === 'niger'
+            && $normalizedRegion === 'agadez'
+            && in_array(
+                $normalizedCity,
+                ['agadez', 'tchirozerine'],
+                true
+            );
+    }
+
+    public function getCustomerInformation()
+    {
+        if (empty($_SESSION['customer_id'])) {
+            return [
+                'full_name' => '',
+                'phone' => ''
+            ];
+        }
+
+        try {
+            $stmt = $this->pdo->prepare("
+                SELECT full_name, phone
+                FROM users
+                WHERE user_id = ?
+                  AND role = 'customer'
+                LIMIT 1
+            ");
+
+            $stmt->execute([
+                (int) $_SESSION['customer_id']
+            ]);
+
+            $customer = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$customer) {
+                return [
+                    'full_name' => '',
+                    'phone' => ''
+                ];
+            }
+
+            return [
+                'full_name' => $customer['full_name'] ?? '',
+                'phone' => $customer['phone'] ?? ''
+            ];
+
+        } catch (PDOException $e) {
+            error_log(
+                'C.L.C. customer information error: ' . $e->getMessage()
+            );
+
+            return [
+                'full_name' => '',
+                'phone' => ''
+            ];
+        }
+    }
+
     private function getActiveCartId()
     {
-        if (!empty($_SESSION['customer_id'])) {
-            $stmt = $this->pdo->prepare("
-                SELECT cart_id
-                FROM giftly_carts
-                WHERE user_id = ?
-                  AND status = 'active'
-                ORDER BY cart_id DESC
-                LIMIT 1
-            ");
-
-            $stmt->execute([(int) $_SESSION['customer_id']]);
-        } else {
-            $stmt = $this->pdo->prepare("
-                SELECT cart_id
-                FROM giftly_carts
-                WHERE session_id = ?
-                  AND status = 'active'
-                ORDER BY cart_id DESC
-                LIMIT 1
-            ");
-
-            $stmt->execute([session_id()]);
+        if (empty($_SESSION['customer_id'])) {
+            return null;
         }
+
+        $stmt = $this->pdo->prepare("
+            SELECT cart_id
+            FROM clc_cart
+            WHERE user_id = ?
+            ORDER BY cart_id DESC
+            LIMIT 1
+        ");
+
+        $stmt->execute([
+            (int) $_SESSION['customer_id']
+        ]);
 
         $cartId = $stmt->fetchColumn();
 
@@ -72,7 +138,7 @@ class CheckoutController
         foreach ($ids as $id) {
             $id = filter_var($id, FILTER_VALIDATE_INT);
 
-            if ($id && $id > 0) {
+            if ($id !== false && $id > 0) {
                 $validIds[] = (int) $id;
             }
         }
@@ -80,25 +146,10 @@ class CheckoutController
         return array_values(array_unique($validIds));
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | GET SELECTED GIFTS
-    |--------------------------------------------------------------------------
-    */
-
-    public function getSelectedCartDetails()
+    private function getSelectedItems($cartId, $selectedIds, $lock = false)
     {
-        $selectedIds = $this->getSelectedIds();
-        $cartId = $this->getActiveCartId();
-
         if (!$cartId || empty($selectedIds)) {
-            return [
-                'items' => [],
-                'summary' => [
-                    'total_items' => 0,
-                    'subtotal' => 0
-                ]
-            ];
+            return [];
         }
 
         $placeholders = implode(
@@ -111,55 +162,76 @@ class CheckoutController
                 ci.cart_item_id,
                 ci.product_id,
                 ci.quantity,
-                ci.packaging_id,
                 p.product_name,
+                p.volume_ml,
                 p.price,
                 p.stock_quantity,
-                p.image_path,
-                gp.packaging_name,
-                COALESCE(gp.packaging_price, 0) AS packaging_price,
-                (
-                    (p.price + COALESCE(gp.packaging_price, 0))
-                    * ci.quantity
-                ) AS line_total
-            FROM giftly_cart_items ci
-            INNER JOIN giftly_products p
+                p.product_image,
+                p.status,
+                (p.price * ci.quantity) AS line_total
+            FROM cart_items ci
+            INNER JOIN clc_products p
                 ON ci.product_id = p.product_id
-            LEFT JOIN giftly_gift_packaging gp
-                ON ci.packaging_id = gp.packaging_id
             WHERE ci.cart_id = ?
               AND ci.cart_item_id IN ($placeholders)
-              AND p.is_active = 1
-            ORDER BY ci.added_at DESC
+              AND p.status = 'active'
+            ORDER BY ci.cart_item_id DESC
         ";
 
-        $stmt = $this->pdo->prepare($sql);
-        $stmt->execute(array_merge([$cartId], $selectedIds));
+        if ($lock) {
+            $sql .= " FOR UPDATE";
+        }
 
-        $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt = $this->pdo->prepare($sql);
+
+        $stmt->execute(
+            array_merge([$cartId], $selectedIds)
+        );
+
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function getSelectedCartDetails()
+    {
+        $selectedIds = $this->getSelectedIds();
+        $cartId = $this->getActiveCartId();
+
+        if (!$cartId || empty($selectedIds)) {
+            return [
+                'items' => [],
+                'summary' => [
+                    'total_items' => 0,
+                    'subtotal' => 0,
+                    'total_volume_ml' => 0
+                ]
+            ];
+        }
+
+        $items = $this->getSelectedItems(
+            $cartId,
+            $selectedIds
+        );
 
         $totalItems = 0;
         $subtotal = 0;
+        $totalVolumeMl = 0;
 
         foreach ($items as $item) {
-            $totalItems += (int) $item['quantity'];
+            $quantity = (int) $item['quantity'];
+            $totalItems += $quantity;
             $subtotal += (float) $item['line_total'];
+            $totalVolumeMl += (int) $item['volume_ml'] * $quantity;
         }
 
         return [
             'items' => $items,
             'summary' => [
                 'total_items' => $totalItems,
-                'subtotal' => $subtotal
+                'subtotal' => $subtotal,
+                'total_volume_ml' => $totalVolumeMl
             ]
         ];
     }
-
-    /*
-    |--------------------------------------------------------------------------
-    | CUSTOMER ORDER HISTORY
-    |--------------------------------------------------------------------------
-    */
 
     public function getOrderHistory()
     {
@@ -172,14 +244,12 @@ class CheckoutController
                 SELECT
                     order_id,
                     order_number,
-                    placed_at,
-                    recipient_name,
-                    delivery_method,
+                    order_date,
                     total_amount,
                     order_status
-                FROM giftly_orders
+                FROM clc_orders
                 WHERE user_id = ?
-                ORDER BY placed_at DESC
+                ORDER BY order_date DESC
             ");
 
             $stmt->execute([
@@ -189,17 +259,13 @@ class CheckoutController
             return $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         } catch (PDOException $e) {
-            error_log('Order history error: ' . $e->getMessage());
+            error_log(
+                'C.L.C. order history error: ' . $e->getMessage()
+            );
 
             return [];
         }
     }
-
-    /*
-    |--------------------------------------------------------------------------
-    | PLACE ORDER
-    |--------------------------------------------------------------------------
-    */
 
     public function placeOrder($data, $csrfToken)
     {
@@ -209,7 +275,13 @@ class CheckoutController
                 'message' => 'Your session has expired. Please refresh the page and try again.'
             ];
         }
-
+        // Require acceptance of the Terms and Conditions and Privacy Policy.
+        if (($data['accept_policies'] ?? '') !== '1') {
+            return [
+                'success' => false,
+                'message' => 'Please read and accept the Terms and Conditions and Privacy Policy before placing your order.'
+            ];
+        }
         if (empty($_SESSION['customer_id'])) {
             return [
                 'success' => false,
@@ -218,312 +290,285 @@ class CheckoutController
         }
 
         $customerId = (int) $_SESSION['customer_id'];
+
+        $customer = $this->getCustomerInformation();
+        $customerName = trim($customer['full_name']);
+        $deliveryPhone = trim($data['delivery_phone'] ?? '');
+
+        if ($customerName === '') {
+            return [
+                'success' => false,
+                'message' => 'Your account name could not be retrieved. Please update your profile.'
+            ];
+        }
+
+        if ($deliveryPhone === '') {
+            return [
+                'success' => false,
+                'message' => 'Please provide a delivery phone number.'
+            ];
+        }
+
+        if (strlen($deliveryPhone) > 30) {
+            return [
+                'success' => false,
+                'message' => 'Your phone number is too long.'
+            ];
+        }
+
         $cartId = $this->getActiveCartId();
         $selectedIds = $this->getSelectedIds();
 
         if (!$cartId || empty($selectedIds)) {
             return [
                 'success' => false,
-                'message' => 'No gifts have been selected. Please return to your cart.'
+                'message' => 'No products have been selected. Please return to your cart.'
             ];
         }
 
-        $recipientName = trim($data['recipient_name'] ?? '');
-        $contactPhone = trim($data['contact_phone'] ?? '');
-        $deliveryMethod = $data['delivery_method'] ?? 'delivery';
-        $deliveryAddress = trim($data['delivery_address'] ?? '');
+        // The checkout collects town, region and country only.
+        // Street address is not collected in the current version.
+
         $city = trim($data['city'] ?? '');
-        $deliveryNotes = trim($data['delivery_notes'] ?? '');
-        $giftMessage = trim($data['gift_message'] ?? '');
-        $paymentMethod = $data['payment_method'] ?? '';
 
-        if ($recipientName === '' || $contactPhone === '') {
+        $country = trim(
+            $data['delivery_country']
+            ?? $data['country']
+            ?? 'Niger'
+        );
+
+        // C.L.C. currently supports delivery in Agadez region only.
+        $region = 'Agadez';
+
+        $paymentMethod = trim(
+            $data['payment_method'] ?? 'EtranPay'
+        );
+
+        if ($city === '' || $country === '') {
             return [
                 'success' => false,
-                'message' => 'Please provide the recipient name and contact phone number.'
-            ];
-        }
-
-        if (strlen($recipientName) > 120 || strlen($contactPhone) > 20) {
-            return [
-                'success' => false,
-                'message' => 'Some of your details are too long. Please check and try again.'
-            ];
-        }
-
-        if (!in_array($deliveryMethod, ['delivery', 'pickup'], true)) {
-            return [
-                'success' => false,
-                'message' => 'Please select a valid delivery method.'
-            ];
-        }
-
-        if ($deliveryMethod === 'delivery' && $deliveryAddress === '') {
-            return [
-                'success' => false,
-                'message' => 'Please enter your delivery address.'
+                'message' => 'Please select your town and provide your country.'
             ];
         }
 
         if (
-            !in_array($paymentMethod, [
-                'mobile_money',
-                'card',
-                'cash_on_delivery'
-            ], true)
+            strlen($city) > 100 ||
+            strlen($country) > 100
         ) {
             return [
                 'success' => false,
-                'message' => 'Please select a valid payment method.'
+                'message' => 'Some delivery details are too long. Please check and try again.'
             ];
         }
 
-        if (
-            strlen($deliveryAddress) > 255 ||
-            strlen($city) > 80 ||
-            strlen($deliveryNotes) > 255 ||
-            strlen($giftMessage) > 255
-        ) {
+        if (!$this->isSupportedDeliveryArea($city, $region, $country)) {
             return [
                 'success' => false,
-                'message' => 'One or more of your order details are too long.'
+                'message' => 'Online checkout is currently available only in Agadez and Tchirozérine, Niger. Please contact C.L.C. on WhatsApp to discuss delivery availability and shipping costs for your location.'
+            ];
+        }
+
+        if ($paymentMethod !== 'EtranPay') {
+            return [
+                'success' => false,
+                'message' => 'Please select EtranPay as your payment method.'
             ];
         }
 
         try {
             $this->pdo->beginTransaction();
 
-            $placeholders = implode(
-                ',',
-                array_fill(0, count($selectedIds), '?')
+            $items = $this->getSelectedItems(
+                $cartId,
+                $selectedIds,
+                true
             );
-
-            $sql = "
-                SELECT
-                    ci.cart_item_id,
-                    ci.product_id,
-                    ci.quantity,
-                    ci.packaging_id,
-                    p.product_name,
-                    p.price,
-                    p.stock_quantity,
-                    gp.packaging_name,
-                    COALESCE(gp.packaging_price, 0) AS packaging_price
-                FROM giftly_cart_items ci
-                INNER JOIN giftly_products p
-                    ON ci.product_id = p.product_id
-                LEFT JOIN giftly_gift_packaging gp
-                    ON ci.packaging_id = gp.packaging_id
-                WHERE ci.cart_id = ?
-                  AND ci.cart_item_id IN ($placeholders)
-                  AND p.is_active = 1
-                FOR UPDATE
-            ";
-
-            $stmt = $this->pdo->prepare($sql);
-
-            $stmt->execute(
-                array_merge([$cartId], $selectedIds)
-            );
-
-            $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
             if (count($items) !== count($selectedIds)) {
-                $this->pdo->rollBack();
-
-                return [
-                    'success' => false,
-                    'message' => 'Some selected gifts are no longer available in your cart. Please return to your cart and select them again.'
-                ];
+                throw new RuntimeException(
+                    'Some selected products are no longer available. Please return to your cart.'
+                );
             }
 
             $subtotal = 0;
+            $totalVolumeMl = 0;
 
             foreach ($items as $item) {
                 $quantity = (int) $item['quantity'];
                 $stock = (int) $item['stock_quantity'];
+                $price = (float) $item['price'];
+                $volumeMl = (int) $item['volume_ml'];
 
-                if ($quantity <= 0 || $stock < $quantity) {
-                    $this->pdo->rollBack();
-
-                    return [
-                        'success' => false,
-                        'message' => 'A selected gift does not have enough stock. Please return to your cart.'
-                    ];
+                if ($quantity <= 0 || $volumeMl <= 0) {
+                    throw new RuntimeException(
+                        'A selected product has an invalid quantity or volume.'
+                    );
                 }
 
-                if (
-                    $item['price'] === null ||
-                    (float) $item['price'] <= 0
-                ) {
-                    $this->pdo->rollBack();
-
-                    return [
-                        'success' => false,
-                        'message' => 'A selected gift does not have a valid price. Please return to your cart.'
-                    ];
+                if ($stock < $quantity) {
+                    throw new RuntimeException(
+                        'There is not enough stock for ' .
+                        $item['product_name'] .
+                        '. Please update your cart.'
+                    );
                 }
 
-                $subtotal += (
-                    (float) $item['price'] +
-                    (float) $item['packaging_price']
-                ) * $quantity;
+                if ($price <= 0) {
+                    throw new RuntimeException(
+                        'A selected product has an invalid price.'
+                    );
+                }
+
+                $subtotal += $price * $quantity;
+                $totalVolumeMl += $volumeMl * $quantity;
             }
 
-            $deliveryFee = 0;
+            // Delivery is free for orders of 3 litres or more.
+            $deliveryFee = $totalVolumeMl >= 3000 ? 0 : 500;
+
             $totalAmount = $subtotal + $deliveryFee;
 
-            $orderNumber = 'GFT'
+            // Save the customer's delivery location.
+            // The street address column allows NULL.
+            $addressStmt = $this->pdo->prepare("
+                INSERT INTO addresses (
+                    user_id,
+                    country,
+                    city,
+                    region,
+                    street_address
+                ) VALUES (?, ?, ?, ?, NULL)
+            ");
+
+            $addressStmt->execute([
+                $customerId,
+                $country,
+                $city,
+                $region
+            ]);
+
+            $addressId = (int) $this->pdo->lastInsertId();
+
+            $orderNumber = 'CLC'
                 . date('ymd')
                 . strtoupper(bin2hex(random_bytes(3)));
 
-            // Create the order.
-
-            $stmt = $this->pdo->prepare("
-                INSERT INTO giftly_orders (
-                    order_number,
+            $orderStmt = $this->pdo->prepare("
+                INSERT INTO clc_orders (
                     user_id,
-                    recipient_name,
-                    contact_phone,
-                    delivery_method,
-                    delivery_address,
-                    city,
-                    delivery_notes,
-                    gift_message,
-                    subtotal,
-                    delivery_fee,
+                    address_id,
+                    order_number,
                     total_amount,
+                    delivery_fee,
                     order_status
-                ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending'
-                )
+                ) VALUES (?, ?, ?, ?, ?, 'pending')
             ");
 
-            $stmt->execute([
-                $orderNumber,
+            $orderStmt->execute([
                 $customerId,
-                $recipientName,
-                $contactPhone,
-                $deliveryMethod,
-                $deliveryMethod === 'delivery' ? $deliveryAddress : null,
-                $deliveryMethod === 'delivery' ? $city : null,
-                $deliveryNotes !== '' ? $deliveryNotes : null,
-                $giftMessage !== '' ? $giftMessage : null,
-                $subtotal,
-                $deliveryFee,
-                $totalAmount
+                $addressId,
+                $orderNumber,
+                $totalAmount,
+                $deliveryFee
             ]);
 
             $orderId = (int) $this->pdo->lastInsertId();
 
-            // Save the order items.
+            // Record the customer's acceptance of both policies.
+// This runs inside the order transaction.
+            $policyStmt = $this->pdo->prepare("
+    INSERT INTO order_policy_acceptances (
+        order_id,
+        user_id,
+        terms_version,
+        privacy_version
+    ) VALUES (?, ?, ?, ?)
+");
 
-            $itemStmt = $this->pdo->prepare("
-                INSERT INTO giftly_order_items (
+            $policyStmt->execute([
+                $orderId,
+                $customerId,
+                '1.0',
+                '1.0'
+            ]);
+
+
+            // delivery_address is NOT NULL in the database.
+            // Store the selected town and region in this column.
+            $deliveryLocation = $city . ', ' . $region;
+
+            $deliveryStmt = $this->pdo->prepare("
+                INSERT INTO deliveries (
                     order_id,
-                    product_id,
-                    product_name,
-                    unit_price,
-                    packaging_name,
-                    packaging_price,
-                    quantity
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    delivery_name,
+                    delivery_phone,
+                    delivery_address,
+                    delivery_country,
+                    delivery_status
+                ) VALUES (?, ?, ?, ?, ?, 'pending')
             ");
 
-            // Only Cash on Delivery deducts stock at this stage.
+            $deliveryStmt->execute([
+                $orderId,
+                $customerName,
+                $deliveryPhone,
+                $deliveryLocation,
+                $country
+            ]);
 
-            $stockStmt = null;
-
-            if ($paymentMethod === 'cash_on_delivery') {
-                $stockStmt = $this->pdo->prepare("
-                    UPDATE giftly_products
-                    SET stock_quantity = stock_quantity - ?
-                    WHERE product_id = ?
-                      AND stock_quantity >= ?
-                ");
-            }
+            $itemStmt = $this->pdo->prepare("
+                INSERT INTO order_items (
+                    order_id,
+                    product_id,
+                    quantity,
+                    unit_price,
+                    subtotal
+                ) VALUES (?, ?, ?, ?, ?)
+            ");
 
             foreach ($items as $item) {
                 $quantity = (int) $item['quantity'];
+                $unitPrice = (float) $item['price'];
+                $lineTotal = $unitPrice * $quantity;
 
                 $itemStmt->execute([
                     $orderId,
-                    $item['product_id'],
-                    $item['product_name'],
-                    $item['price'],
-                    $item['packaging_name'],
-                    $item['packaging_price'],
-                    $quantity
+                    (int) $item['product_id'],
+                    $quantity,
+                    $unitPrice,
+                    $lineTotal
                 ]);
-
-                if ($paymentMethod === 'cash_on_delivery') {
-                    $stockStmt->execute([
-                        $quantity,
-                        $item['product_id'],
-                        $quantity
-                    ]);
-
-                    if ($stockStmt->rowCount() !== 1) {
-                        throw new RuntimeException(
-                            'Product stock could not be updated.'
-                        );
-                    }
-                }
             }
 
-            // Create the pending payment record.
-
             $paymentStmt = $this->pdo->prepare("
-                INSERT INTO giftly_payments (
+                INSERT INTO payments (
                     order_id,
                     payment_method,
                     amount,
                     currency,
                     payment_status
-                ) VALUES (?, ?, ?, 'GHS', 'pending')
+                ) VALUES (?, 'EtranPay', ?, 'XOF', 'pending')
             ");
 
             $paymentStmt->execute([
                 $orderId,
-                $paymentMethod,
                 $totalAmount
             ]);
 
-            // Remove purchased gifts from the cart.
+            $placeholders = implode(
+                ',',
+                array_fill(0, count($selectedIds), '?')
+            );
 
-            $deleteSql = "
-                DELETE FROM giftly_cart_items
+            $deleteStmt = $this->pdo->prepare("
+                DELETE FROM cart_items
                 WHERE cart_id = ?
                   AND cart_item_id IN ($placeholders)
-            ";
-
-            $deleteStmt = $this->pdo->prepare($deleteSql);
+            ");
 
             $deleteStmt->execute(
                 array_merge([$cartId], $selectedIds)
             );
-
-            // Check whether the cart is now empty.
-
-            $remainingStmt = $this->pdo->prepare("
-                SELECT COUNT(*)
-                FROM giftly_cart_items
-                WHERE cart_id = ?
-            ");
-
-            $remainingStmt->execute([$cartId]);
-
-            $remainingItems = (int) $remainingStmt->fetchColumn();
-
-            if ($remainingItems === 0) {
-                $updateCart = $this->pdo->prepare("
-                    UPDATE giftly_carts
-                    SET status = 'converted'
-                    WHERE cart_id = ?
-                ");
-
-                $updateCart->execute([$cartId]);
-            }
 
             $this->pdo->commit();
 
@@ -533,8 +578,10 @@ class CheckoutController
                 'success' => true,
                 'order_id' => $orderId,
                 'order_number' => $orderNumber,
+                'subtotal' => $subtotal,
+                'delivery_fee' => $deliveryFee,
                 'total_amount' => $totalAmount,
-                'message' => 'Your order has been placed successfully.'
+                'message' => 'Your C.L.C. order has been created.'
             ];
 
         } catch (Throwable $e) {
@@ -542,45 +589,30 @@ class CheckoutController
                 $this->pdo->rollBack();
             }
 
-            error_log('Checkout error: ' . $e->getMessage());
+            error_log(
+                'C.L.C. checkout error: ' . $e->getMessage()
+            );
 
             return [
                 'success' => false,
-                'message' => 'We could not complete your order. Please try again.'
+                'message' => $e instanceof RuntimeException
+                    ? $e->getMessage()
+                    : 'We could not complete your order. Please try again.'
             ];
         }
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | INITIALIZE PAYSTACK PAYMENT
-    |--------------------------------------------------------------------------
-    */
-
-    public function initializePaystackPayment($orderId)
+    public function initializeEtranPayPayment($orderId)
     {
         if (empty($_SESSION['customer_id'])) {
-            return [
-                'success' => false,
-                'message' => 'Please log in before making payment.'
-            ];
-        }
-
-        if (!function_exists('curl_init')) {
-            return [
-                'success' => false,
-                'message' => 'Payment service is unavailable. Please enable PHP cURL.'
-            ];
+            return 'Please log in before making payment.';
         }
 
         $customerId = (int) $_SESSION['customer_id'];
         $orderId = (int) $orderId;
 
         if ($orderId <= 0) {
-            return [
-                'success' => false,
-                'message' => 'Invalid order.'
-            ];
+            return 'Invalid order.';
         }
 
         try {
@@ -591,236 +623,123 @@ class CheckoutController
                     o.total_amount,
                     o.order_status,
                     p.payment_id,
-                    p.payment_method,
                     p.amount,
                     p.currency,
-                    p.payment_status
-                FROM giftly_orders o
-                INNER JOIN giftly_payments p
+                    p.payment_status,
+                    p.transaction_reference
+                FROM clc_orders o
+                INNER JOIN payments p
                     ON p.order_id = o.order_id
                 WHERE o.order_id = ?
                   AND o.user_id = ?
+                  AND p.payment_method = 'EtranPay'
                 LIMIT 1
             ");
 
-            $stmt->execute([$orderId, $customerId]);
+            $stmt->execute([
+                $orderId,
+                $customerId
+            ]);
 
             $payment = $stmt->fetch(PDO::FETCH_ASSOC);
 
             if (!$payment) {
-                return [
-                    'success' => false,
-                    'message' => 'We could not find this order or its payment.'
-                ];
-            }
-
-            if (
-                !in_array($payment['payment_method'], [
-                    'card',
-                    'mobile_money'
-                ], true)
-            ) {
-                return [
-                    'success' => false,
-                    'message' => 'This order does not use Paystack.'
-                ];
+                return 'We could not find this order or its EtranPay payment.';
             }
 
             if ($payment['payment_status'] === 'successful') {
-                return [
-                    'success' => false,
-                    'message' => 'This order has already been paid.'
-                ];
+                return 'This order has already been paid.';
             }
 
             if ($payment['payment_status'] !== 'pending') {
-                return [
-                    'success' => false,
-                    'message' => 'This payment is not available for processing.'
-                ];
+                return 'This payment is no longer available.';
             }
 
-            if ($payment['order_status'] === 'cancelled') {
-                return [
-                    'success' => false,
-                    'message' => 'This order has been cancelled.'
-                ];
+            if ($payment['order_status'] !== 'pending') {
+                return 'This order is not available for payment.';
             }
-
-            $amountInPesewas = (int) round(
-                (float) $payment['amount'] * 100
-            );
 
             if (
-                $amountInPesewas <= 0 ||
+                $payment['currency'] !== 'XOF' ||
+                (float) $payment['amount'] <= 0 ||
                 abs(
                     (float) $payment['amount'] -
                     (float) $payment['total_amount']
-                ) > 0.001 ||
-                $payment['currency'] !== 'GHS'
+                ) > 0.001
             ) {
-                return [
-                    'success' => false,
-                    'message' => 'The order amount or currency is invalid.'
-                ];
+                return 'The order amount or currency is invalid.';
             }
 
-            $emailStmt = $this->pdo->prepare("
-                SELECT email
-                FROM giftly_users
-                WHERE user_id = ?
-                LIMIT 1
-            ");
-
-            $emailStmt->execute([$customerId]);
-
-            $email = $emailStmt->fetchColumn();
-
-            if (!$email || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                return [
-                    'success' => false,
-                    'message' => 'A valid email address is required for payment.'
-                ];
+            if (!empty($payment['transaction_reference'])) {
+                return 'A payment transaction already exists for this order. Please contact support if you need a new payment link.';
             }
 
-            $callbackUrl = defined('PAYSTACK_CALLBACK_URL')
-                ? PAYSTACK_CALLBACK_URL
-                : 'http://169.239.251.102:442/~fatma.abdourahmane/Giftly/pages/checkout/verify_payment.php';
+            $etranpay = new EtranPayController();
 
-            $channels = $payment['payment_method'] === 'card'
-                ? ['card']
-                : ['mobile_money'];
-
-            $payload = [
-                'email' => $email,
-                'amount' => $amountInPesewas,
-                'currency' => 'GHS',
-                'callback_url' => $callbackUrl,
-                'channels' => $channels,
-                'metadata' => [
-                    'order_id' => (int) $payment['order_id'],
-                    'order_number' => $payment['order_number']
-                ]
-            ];
-
-            $ch = curl_init(
-                'https://api.paystack.co/transaction/initialize'
+            $result = $etranpay->createTransaction(
+                (float) $payment['amount'],
+                'C.L.C. Order ' . $payment['order_number'],
+                (string) $payment['order_id']
             );
 
-            curl_setopt_array($ch, [
-                CURLOPT_POST => true,
-                CURLOPT_POSTFIELDS => json_encode($payload),
-                CURLOPT_HTTPHEADER => [
-                    'Authorization: Bearer ' . PAYSTACK_SECRET_KEY,
-                    'Content-Type: application/json',
-                    'Accept: application/json'
-                ],
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_CONNECTTIMEOUT => 15,
-                CURLOPT_TIMEOUT => 45,
-                CURLOPT_SSL_VERIFYPEER => true,
-                CURLOPT_SSL_VERIFYHOST => 2
-            ]);
-
-            $response = curl_exec($ch);
-            $curlError = curl_error($ch);
-            $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-            curl_close($ch);
-
-            if ($response === false) {
-                error_log(
-                    'Paystack initialization cURL error: ' . $curlError
-                );
-
-                return [
-                    'success' => false,
-                    'message' => 'Could not connect to Paystack. Please try again.'
-                ];
-            }
-
-            $result = json_decode($response, true);
-
             if (
-                $httpCode < 200 ||
-                $httpCode >= 300 ||
-                empty($result['status']) ||
-                empty($result['data']['authorization_url']) ||
-                empty($result['data']['reference'])
+                empty($result['success']) ||
+                empty($result['payment_url']) ||
+                empty($result['transaction_code'])
             ) {
-                error_log('Paystack initialization failed: ' . $response);
-
-                return [
-                    'success' => false,
-                    'message' => $result['message'] ??
-                        'Paystack could not start your payment. Please try again.'
-                ];
+                return 'EtranPay could not create the payment transaction.';
             }
-
-            $reference = $result['data']['reference'];
 
             $update = $this->pdo->prepare("
-                UPDATE giftly_payments
-                SET gateway_reference = ?,
-                    provider = 'Paystack'
+                UPDATE payments
+                SET transaction_reference = ?
                 WHERE payment_id = ?
                   AND payment_status = 'pending'
+                  AND transaction_reference IS NULL
             ");
 
             $update->execute([
-                $reference,
+                $result['transaction_code'],
                 (int) $payment['payment_id']
             ]);
 
             if ($update->rowCount() !== 1) {
-                return [
-                    'success' => false,
-                    'message' => 'Could not link the payment to your order. Please contact Giftly.'
-                ];
+                error_log(
+                    'C.L.C. could not save EtranPay transaction code for order ' .
+                    $orderId
+                );
+
+                return 'The payment was created, but we could not link it to your order. Please contact support before trying again.';
             }
 
             return [
                 'success' => true,
-                'authorization_url' => $result['data']['authorization_url'],
-                'reference' => $reference,
+                'authorization_url' => $result['payment_url'],
+                'reference' => $result['transaction_code'],
                 'order_id' => (int) $payment['order_id']
             ];
 
         } catch (Throwable $e) {
             error_log(
-                'Paystack initialization error: ' . $e->getMessage()
+                'C.L.C. EtranPay initialization error: ' .
+                $e->getMessage()
             );
 
-            return [
-                'success' => false,
-                'message' => 'Something went wrong while starting your payment.'
-            ];
+            return 'Something went wrong while starting your EtranPay payment. Please try again.';
         }
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | VERIFY PAYSTACK PAYMENT AND DEDUCT STOCK
-    |--------------------------------------------------------------------------
-    */
-
-    public function verifyPayment($reference)
+    public function verifyEtranPayPayment($orderId)
     {
         if (empty($_SESSION['customer_id'])) {
-            return 'Please log in to complete payment.';
+            return 'Please log in to verify your payment.';
         }
 
-        if (
-            !is_string($reference) ||
-            $reference === '' ||
-            strlen($reference) > 100 ||
-            !preg_match('/^[A-Za-z0-9._=-]+$/', $reference)
-        ) {
-            return 'Invalid payment reference.';
-        }
+        $customerId = (int) $_SESSION['customer_id'];
+        $orderId = (int) $orderId;
 
-        if (!function_exists('curl_init')) {
-            return 'Payment verification is unavailable. Please enable PHP cURL.';
+        if ($orderId <= 0) {
+            return 'Invalid order.';
         }
 
         try {
@@ -831,37 +750,35 @@ class CheckoutController
                     p.amount,
                     p.currency,
                     p.payment_status,
-                    p.gateway_reference,
+                    p.transaction_reference,
                     o.order_number,
-                    o.total_amount
-                FROM giftly_payments p
-                INNER JOIN giftly_orders o
+                    o.total_amount,
+                    o.order_status
+                FROM payments p
+                INNER JOIN clc_orders o
                     ON o.order_id = p.order_id
-                WHERE p.gateway_reference = ?
+                WHERE p.order_id = ?
                   AND o.user_id = ?
-                  AND p.provider = 'Paystack'
+                  AND p.payment_method = 'EtranPay'
                 LIMIT 1
             ");
 
             $stmt->execute([
-                $reference,
-                (int) $_SESSION['customer_id']
+                $orderId,
+                $customerId
             ]);
 
             $payment = $stmt->fetch(PDO::FETCH_ASSOC);
 
             if (!$payment) {
-                return 'We could not find a payment linked to this account.';
+                return 'We could not find an EtranPay payment for this order.';
             }
-
-            // A successful payment has already had its stock deducted.
 
             if ($payment['payment_status'] === 'successful') {
                 return [
                     'success' => true,
                     'order_id' => (int) $payment['order_id'],
-                    'order_number' => $payment['order_number'],
-                    'total_amount' => (float) $payment['amount']
+                    'order_number' => $payment['order_number']
                 ];
             }
 
@@ -869,169 +786,198 @@ class CheckoutController
                 return 'This payment is no longer pending.';
             }
 
-            // Ask Paystack directly whether payment succeeded.
+            $transactionCode = $payment['transaction_reference'];
 
-            $ch = curl_init(
-                'https://api.paystack.co/transaction/verify/' .
-                rawurlencode($reference)
-            );
+            if (empty($transactionCode)) {
+                return 'The EtranPay transaction reference is missing.';
+            }
+
+            if (!function_exists('curl_init')) {
+                return 'Payment verification is unavailable. Please enable PHP cURL.';
+            }
+
+            $etranpay = new EtranPayController();
+            $token = $etranpay->getAccessToken();
+
+            $url = rtrim(ETRANPAY_API_BASE_URL, '/') .
+                '/transactions/' .
+                rawurlencode($transactionCode);
+
+            $ch = curl_init($url);
 
             curl_setopt_array($ch, [
                 CURLOPT_HTTPGET => true,
                 CURLOPT_HTTPHEADER => [
-                    'Authorization: Bearer ' . PAYSTACK_SECRET_KEY,
+                    'Authorization: Bearer ' . $token,
                     'Accept: application/json'
                 ],
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_CONNECTTIMEOUT => 15,
-                CURLOPT_TIMEOUT => 45,
+                CURLOPT_TIMEOUT => 30,
                 CURLOPT_SSL_VERIFYPEER => true,
                 CURLOPT_SSL_VERIFYHOST => 2
             ]);
 
             $response = curl_exec($ch);
             $curlError = curl_error($ch);
-            $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $httpCode = (int) curl_getinfo(
+                $ch,
+                CURLINFO_HTTP_CODE
+            );
 
             curl_close($ch);
 
             if ($response === false) {
                 error_log(
-                    'Paystack verification cURL error: ' . $curlError
+                    'EtranPay verification connection error: ' .
+                    $curlError
                 );
 
-                return 'Could not contact Paystack to verify your payment. Please try again.';
+                return 'Could not contact EtranPay. Please try again.';
             }
 
-            $result = json_decode($response, true);
-            $data = $result['data'] ?? [];
+            $transaction = json_decode($response, true);
 
             if (
                 $httpCode < 200 ||
                 $httpCode >= 300 ||
-                empty($result['status']) ||
-                ($data['status'] ?? '') !== 'success'
+                !is_array($transaction)
             ) {
-                return 'Paystack has not confirmed this payment as successful.';
+                error_log(
+                    'EtranPay verification failed. HTTP ' .
+                    $httpCode . ': ' . $response
+                );
+
+                return 'EtranPay could not retrieve this transaction. Please try again.';
             }
 
-            // Check the amount, currency and reference.
+            // EtranPay returns "code", not "transactionCode".
+            $returnedCode = $transaction['code'] ?? '';
 
-            $expectedAmount = (int) round(
-                (float) $payment['amount'] * 100
+            // EtranPay returns "statusCode", not "status".
+            $status = strtoupper(
+                (string) ($transaction['statusCode'] ?? '')
             );
 
-            $paidAmount = (int) ($data['amount'] ?? 0);
-            $paidCurrency = $data['currency'] ?? '';
-            $paidReference = $data['reference'] ?? '';
+            // The transaction amount represents the merchant amount.
+            // Customer fees are separate in EtranPay's response.
+            $paidAmount = $transaction['amount']['value'] ?? null;
 
+            $paidCurrency =
+                $transaction['amount']['currencyIsoCode'] ?? '';
+
+            $returnedOrderId = $transaction['orderId'] ?? null;
+
+            // Verify the transaction reference.
             if (
-                $paidReference !== $reference ||
-                $paidAmount !== $expectedAmount ||
-                $paidCurrency !== $payment['currency'] ||
-                $paidCurrency !== 'GHS' ||
+                !is_string($returnedCode) ||
+                !hash_equals($transactionCode, $returnedCode)
+            ) {
+                return 'The transaction reference does not match your order.';
+            }
+
+            // Verify that the transaction belongs to this order.
+            if (
+                $returnedOrderId === null ||
+                (string) $returnedOrderId !== (string) $orderId
+            ) {
+                return 'The EtranPay transaction does not belong to this order.';
+            }
+
+            // Verify payment status.
+            if ($status !== 'PAID') {
+                return 'EtranPay has not confirmed this payment as successful yet. Current status: ' .
+                    ($status !== '' ? $status : 'Unknown') . '.';
+            }
+
+            // Verify the merchant amount and currency.
+            if (
+                $paidAmount === null ||
+                !is_numeric($paidAmount) ||
+                abs(
+                    (float) $paidAmount -
+                    (float) $payment['amount']
+                ) > 0.001 ||
+                $paidCurrency !== 'XOF' ||
+                $payment['currency'] !== 'XOF' ||
                 abs(
                     (float) $payment['amount'] -
                     (float) $payment['total_amount']
                 ) > 0.001
             ) {
                 error_log(
-                    'Paystack verification mismatch for order ' .
+                    'C.L.C. EtranPay amount or currency mismatch for order ' .
                     $payment['order_number']
                 );
 
-                return 'The payment details did not match your order. Please contact Giftly.';
+                return 'The EtranPay payment amount or currency does not match your order.';
             }
-
-            $metadataOrderId = $data['metadata']['order_id'] ?? null;
-
-            if (
-                $metadataOrderId !== null &&
-                (int) $metadataOrderId !== (int) $payment['order_id']
-            ) {
-                return 'The payment does not match this order.';
-            }
-
-            /*
-             * Begin one transaction for:
-             * 1. Marking the payment successful.
-             * 2. Deducting the purchased quantities.
-             * 3. Confirming the order.
-             *
-             * If any stock update fails, everything is rolled back.
-             */
 
             $this->pdo->beginTransaction();
 
-            // Only one verification request can change pending to successful.
-
-            $updatePayment = $this->pdo->prepare("
-                UPDATE giftly_payments
-                SET payment_status = 'successful',
-                    paid_at = NOW()
-                WHERE payment_id = ?
-                  AND gateway_reference = ?
-                  AND payment_status = 'pending'
+            $lockStmt = $this->pdo->prepare("
+                SELECT
+                    p.payment_status,
+                    o.order_status
+                FROM payments p
+                INNER JOIN clc_orders o
+                    ON o.order_id = p.order_id
+                WHERE p.payment_id = ?
+                FOR UPDATE
             ");
 
-            $updatePayment->execute([
-                (int) $payment['payment_id'],
-                $reference
+            $lockStmt->execute([
+                (int) $payment['payment_id']
             ]);
 
-            if ($updatePayment->rowCount() !== 1) {
-                $this->pdo->rollBack();
+            $lockedPayment = $lockStmt->fetch(PDO::FETCH_ASSOC);
 
-                // Check whether another request already completed it.
-
-                $checkPayment = $this->pdo->prepare("
-                    SELECT payment_status
-                    FROM giftly_payments
-                    WHERE payment_id = ?
-                    LIMIT 1
-                ");
-
-                $checkPayment->execute([
-                    (int) $payment['payment_id']
-                ]);
-
-                if ($checkPayment->fetchColumn() === 'successful') {
-                    return [
-                        'success' => true,
-                        'order_id' => (int) $payment['order_id'],
-                        'order_number' => $payment['order_number'],
-                        'total_amount' => (float) $payment['amount']
-                    ];
-                }
-
-                return 'The payment status changed while it was being verified. Please refresh your order.';
+            if (!$lockedPayment) {
+                throw new RuntimeException(
+                    'The payment record could not be locked.'
+                );
             }
 
-            // Get the products and quantities saved for this order.
+            if ($lockedPayment['payment_status'] === 'successful') {
+                $this->pdo->commit();
+
+                return [
+                    'success' => true,
+                    'order_id' => $orderId,
+                    'order_number' => $payment['order_number']
+                ];
+            }
+
+            if (
+                $lockedPayment['payment_status'] !== 'pending' ||
+                $lockedPayment['order_status'] !== 'pending'
+            ) {
+                throw new RuntimeException(
+                    'This order is no longer available for payment.'
+                );
+            }
 
             $orderItemsStmt = $this->pdo->prepare("
                 SELECT product_id, quantity
-                FROM giftly_order_items
+                FROM order_items
                 WHERE order_id = ?
                 FOR UPDATE
             ");
 
-            $orderItemsStmt->execute([
-                (int) $payment['order_id']
-            ]);
+            $orderItemsStmt->execute([$orderId]);
 
-            $orderItems = $orderItemsStmt->fetchAll(PDO::FETCH_ASSOC);
+            $orderItems = $orderItemsStmt->fetchAll(
+                PDO::FETCH_ASSOC
+            );
 
             if (empty($orderItems)) {
                 throw new RuntimeException(
-                    'No order items were found for this payment.'
+                    'No products were found for this order.'
                 );
             }
 
-            // Deduct stock for every purchased product.
-
             $stockStmt = $this->pdo->prepare("
-                UPDATE giftly_products
+                UPDATE clc_products
                 SET stock_quantity = stock_quantity - ?
                 WHERE product_id = ?
                   AND stock_quantity >= ?
@@ -1043,7 +989,7 @@ class CheckoutController
 
                 if ($quantity <= 0 || $productId <= 0) {
                     throw new RuntimeException(
-                        'Invalid product quantity in the order.'
+                        'Invalid product quantity in this order.'
                     );
                 }
 
@@ -1055,15 +1001,13 @@ class CheckoutController
 
                 if ($stockStmt->rowCount() !== 1) {
                     throw new RuntimeException(
-                        'Insufficient stock for product ID ' . $productId
+                        'There is not enough stock to complete this order.'
                     );
                 }
             }
 
-            // Confirm the order after successful payment and stock deduction.
-
             $updateOrder = $this->pdo->prepare("
-                UPDATE giftly_orders
+                UPDATE clc_orders
                 SET order_status = 'confirmed'
                 WHERE order_id = ?
                   AND user_id = ?
@@ -1071,8 +1015,8 @@ class CheckoutController
             ");
 
             $updateOrder->execute([
-                (int) $payment['order_id'],
-                (int) $_SESSION['customer_id']
+                $orderId,
+                $customerId
             ]);
 
             if ($updateOrder->rowCount() !== 1) {
@@ -1081,13 +1025,30 @@ class CheckoutController
                 );
             }
 
+            $updatePayment = $this->pdo->prepare("
+                UPDATE payments
+                SET payment_status = 'successful',
+                    payment_date = NOW()
+                WHERE payment_id = ?
+                  AND payment_status = 'pending'
+            ");
+
+            $updatePayment->execute([
+                (int) $payment['payment_id']
+            ]);
+
+            if ($updatePayment->rowCount() !== 1) {
+                throw new RuntimeException(
+                    'The payment status could not be updated.'
+                );
+            }
+
             $this->pdo->commit();
 
             return [
                 'success' => true,
-                'order_id' => (int) $payment['order_id'],
-                'order_number' => $payment['order_number'],
-                'total_amount' => (float) $payment['amount']
+                'order_id' => $orderId,
+                'order_number' => $payment['order_number']
             ];
 
         } catch (Throwable $e) {
@@ -1096,10 +1057,11 @@ class CheckoutController
             }
 
             error_log(
-                'Paystack verification error: ' . $e->getMessage()
+                'C.L.C. EtranPay verification error: ' .
+                $e->getMessage()
             );
 
-            return 'Something went wrong while verifying your payment. Please contact Giftly if money was deducted.';
+            return 'We could not verify your payment. If money was deducted, please do not pay again until your order status is checked.';
         }
     }
 }

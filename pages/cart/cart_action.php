@@ -1,6 +1,12 @@
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
+
+if (empty($_SESSION['customer_id']) && empty($_SESSION['admin_id'])) {
+    header('Location: ../login/login.php');
+    exit;
+}
+
 require_once __DIR__ . '/../../controllers/CartController.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -11,7 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $cartController = new CartController();
 
 $action = $_POST['action'] ?? '';
-$csrf_token = $_POST['csrf_token'] ?? '';
+$csrfToken = $_POST['csrf_token'] ?? '';
 
 switch ($action) {
 
@@ -19,7 +25,7 @@ switch ($action) {
         $result = $cartController->addToCart(
             $_POST['product_id'] ?? 0,
             $_POST['quantity'] ?? 1,
-            $csrf_token
+            $csrfToken
         );
         break;
 
@@ -27,22 +33,14 @@ switch ($action) {
         $result = $cartController->updateCartItem(
             $_POST['cart_item_id'] ?? 0,
             $_POST['quantity'] ?? 1,
-            $csrf_token
+            $csrfToken
         );
         break;
 
     case 'remove':
         $result = $cartController->removeCartItem(
             $_POST['cart_item_id'] ?? 0,
-            $csrf_token
-        );
-        break;
-
-    case 'set_packaging':
-        $result = $cartController->setPackaging(
-            $_POST['cart_item_id'] ?? 0,
-            $_POST['packaging_id'] ?? null,
-            $csrf_token
+            $csrfToken
         );
         break;
 
@@ -51,15 +49,8 @@ switch ($action) {
 }
 
 if ($result === true) {
-
-    if ($action === 'set_packaging') {
-        $_SESSION['cart_success'] = 'Gift packaging updated successfully.';
-    } else {
-        $_SESSION['cart_success'] = 'Your cart has been updated successfully.';
-    }
-
+    $_SESSION['cart_success'] = 'Your cart has been updated successfully.';
 } else {
-
     $_SESSION['cart_error'] = is_string($result)
         ? $result
         : 'Something went wrong. Please try again.';

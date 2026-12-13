@@ -35,6 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         !hash_equals($_SESSION['customers_csrf'], $token)
     ) {
         $error = 'Invalid request. Please refresh the page.';
+
     } else {
 
         $action = $_POST['action'] ?? '';
@@ -42,107 +43,133 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($customerId <= 0) {
             $error = 'Invalid customer.';
+
         } else {
 
-            // Check customer in Giftly table
+            /* Confirm the selected account is a customer */
+
             $checkCustomer = $pdo->prepare("
-                SELECT user_id
-                FROM giftly_users
+                SELECT user_id, account_status
+                FROM users
                 WHERE user_id = ?
-                AND role_id = 1
+                AND role = 'customer'
                 LIMIT 1
             ");
 
             $checkCustomer->execute([$customerId]);
+            $selectedCustomer = $checkCustomer->fetch(PDO::FETCH_ASSOC);
 
-            if (!$checkCustomer->fetch()) {
+            if (!$selectedCustomer) {
                 $error = 'Customer not found.';
-            } else {
 
-                // Activate or deactivate customer
-                if ($action === 'toggle_status') {
+            } elseif ($action === 'edit') {
 
-                    $statusUpdate = $pdo->prepare("
-                        UPDATE giftly_users
-                        SET is_active = IF(is_active = 1, 0, 1)
-                        WHERE user_id = ?
-                        AND role_id = 1
+                $fullName = trim($_POST['full_name'] ?? '');
+                $email = strtolower(trim($_POST['email'] ?? ''));
+                $phone = trim($_POST['phone'] ?? '');
+
+                if ($fullName === '' || $email === '') {
+                    $error = 'Please complete all required fields.';
+
+                } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                    $error = 'Please enter a valid email address.';
+
+                } elseif (
+                    strlen($fullName) > 150 ||
+                    strlen($email) > 150 ||
+                    strlen($phone) > 30
+                ) {
+                    $error = 'One or more fields are too long.';
+
+                } else {
+
+                    $emailCheck = $pdo->prepare("
+                        SELECT user_id
+                        FROM users
+                        WHERE email = ?
+                        AND user_id != ?
+                        LIMIT 1
                     ");
 
-                    $statusUpdate->execute([$customerId]);
+                    $emailCheck->execute([$email, $customerId]);
+
+                    if ($emailCheck->fetch()) {
+                        $error = 'This email address is already in use.';
+
+                    } else {
+
+                        $update = $pdo->prepare("
+                            UPDATE users
+                            SET full_name = ?,
+                                email = ?,
+                                phone = ?
+                            WHERE user_id = ?
+                            AND role = 'customer'
+                        ");
+
+                        $update->execute([
+                            $fullName,
+                            $email,
+                            $phone !== '' ? $phone : null,
+                            $customerId
+                        ]);
+
+                        $_SESSION['customers_success'] =
+                            'Customer information updated successfully.';
+
+                        header('Location: customers.php');
+                        exit;
+                    }
+                }
+
+            } elseif ($action === 'deactivate') {
+
+                if ($selectedCustomer['account_status'] === 'inactive') {
+                    $error = 'This customer account is already inactive.';
+
+                } else {
+
+                    $updateStatus = $pdo->prepare("
+                        UPDATE users
+                        SET account_status = 'inactive'
+                        WHERE user_id = ?
+                        AND role = 'customer'
+                    ");
+
+                    $updateStatus->execute([$customerId]);
 
                     $_SESSION['customers_success'] =
-                        'Customer account status updated successfully.';
+                        'Customer account deactivated successfully.';
 
                     header('Location: customers.php');
                     exit;
                 }
 
-                // Edit customer
-                if ($action === 'edit') {
+            } elseif ($action === 'activate') {
 
-                    $firstName = trim($_POST['first_name'] ?? '');
-                    $lastName = trim($_POST['last_name'] ?? '');
-                    $email = strtolower(trim($_POST['email'] ?? ''));
-                    $phone = trim($_POST['phone'] ?? '');
+                if ($selectedCustomer['account_status'] === 'active') {
+                    $error = 'This customer account is already active.';
 
-                    if ($firstName === '' || $lastName === '' || $email === '') {
-                        $error = 'Please complete all required fields.';
+                } else {
 
-                    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                        $error = 'Please enter a valid email address.';
+                    $updateStatus = $pdo->prepare("
+                        UPDATE users
+                        SET account_status = 'active'
+                        WHERE user_id = ?
+                        AND role = 'customer'
+                    ");
 
-                    } elseif (
-                        strlen($firstName) > 60 ||
-                        strlen($lastName) > 60 ||
-                        strlen($email) > 150 ||
-                        strlen($phone) > 20
-                    ) {
-                        $error = 'One or more fields are too long.';
+                    $updateStatus->execute([$customerId]);
 
-                    } else {
+                    $_SESSION['customers_success'] =
+                        'Customer account activated successfully.';
 
-                        $emailCheck = $pdo->prepare("
-                            SELECT user_id
-                            FROM giftly_users
-                            WHERE email = ?
-                            AND user_id != ?
-                            LIMIT 1
-                        ");
-
-                        $emailCheck->execute([$email, $customerId]);
-
-                        if ($emailCheck->fetch()) {
-                            $error = 'This email address is already in use.';
-
-                        } else {
-
-                            $update = $pdo->prepare("
-                                UPDATE giftly_users
-                                SET first_name = ?,
-                                    last_name = ?,
-                                    email = ?,
-                                    phone = ?
-                                WHERE user_id = ?
-                                AND role_id = 1
-                            ");
-
-                            $update->execute([
-                                $firstName,
-                                $lastName,
-                                $email,
-                                $phone !== '' ? $phone : null,
-                                $customerId
-                            ]);
-
-                            $_SESSION['customers_success'] =
-                                'Customer information updated successfully.';
-
-                            header('Location: customers.php');
-                            exit;
-                        }
-                    }
+                    header('Location: customers.php');
+                    exit;
                 }
+
+            } else {
+                $error = 'Invalid action.';
             }
         }
     }
@@ -162,14 +189,19 @@ $search = trim($_GET['search'] ?? '');
 if ($search !== '') {
 
     $stmt = $pdo->prepare("
-        SELECT user_id, first_name, last_name, email, phone,
-               is_active, created_at
-        FROM giftly_users
-        WHERE role_id = 1
+        SELECT
+            user_id,
+            full_name,
+            email,
+            phone,
+            created_at,
+            account_status
+        FROM users
+        WHERE role = 'customer'
         AND (
-            first_name LIKE ?
-            OR last_name LIKE ?
+            full_name LIKE ?
             OR email LIKE ?
+            OR phone LIKE ?
         )
         ORDER BY created_at DESC
     ");
@@ -180,10 +212,15 @@ if ($search !== '') {
 } else {
 
     $stmt = $pdo->query("
-        SELECT user_id, first_name, last_name, email, phone,
-               is_active, created_at
-        FROM giftly_users
-        WHERE role_id = 1
+        SELECT
+            user_id,
+            full_name,
+            email,
+            phone,
+            created_at,
+            account_status
+        FROM users
+        WHERE role = 'customer'
         ORDER BY created_at DESC
     ");
 }
@@ -199,7 +236,7 @@ if (
     ($_POST['action'] ?? '') === 'edit' &&
     $error !== ''
 ) {
-    $editId = $customerId;
+    $editId = (int) ($_POST['customer_id'] ?? 0);
 }
 
 $editCustomer = null;
@@ -207,10 +244,10 @@ $editCustomer = null;
 if ($editId > 0) {
 
     $editStmt = $pdo->prepare("
-        SELECT user_id, first_name, last_name, email, phone
-        FROM giftly_users
+        SELECT user_id, full_name, email, phone
+        FROM users
         WHERE user_id = ?
-        AND role_id = 1
+        AND role = 'customer'
         LIMIT 1
     ");
 
@@ -231,9 +268,7 @@ if ($editId > 0) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
-    <title>Manage Customers | Giftly Admin</title>
-
-    <link rel="stylesheet" href="../assets/css/profile-sidebar.css">
+    <title>Manage Customers | C.L.C. Admin</title>
 
     <style>
         * {
@@ -244,14 +279,20 @@ if ($editId > 0) {
 
         body {
             font-family: Arial, sans-serif;
-            background: #fff5f7;
+            background: #f4f7fc;
             color: #444;
             min-height: 100vh;
+            width: 100%;
+            overflow-x: hidden;
         }
 
+        /* Header */
+
         header {
-            background: white;
-            padding: 20px 4%;
+            background: #ffffff;
+            width: 100%;
+            min-height: 78px;
+            padding: 18px 32px;
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -261,68 +302,110 @@ if ($editId > 0) {
         }
 
         header h1 {
-            color: #a64d68;
-            font-size: 27px;
+            color: #24499B;
+            font-size: 25px;
+            font-weight: 700;
         }
 
         .header-links {
             display: flex;
             align-items: center;
             gap: 12px;
-            font-size: 14px;
+            font-size: 13px;
             flex-wrap: wrap;
         }
 
         .header-links a {
-            color: #a64d68;
+            color: #24499B;
             text-decoration: none;
             font-weight: bold;
         }
 
+        .header-links a:hover {
+            color: #14275D;
+        }
+
+        /* Page content */
+
         main {
-            padding: 35px 4%;
+            width: 100%;
+            max-width: none;
+            margin: 0;
+            padding: 32px;
+        }
+
+        .page-heading {
+            margin-bottom: 28px;
         }
 
         h2 {
-            color: #a64d68;
-            font-size: 26px;
-            margin-bottom: 10px;
+            color: #14275D;
+            font-size: 27px;
+            font-weight: 700;
+            margin-bottom: 8px;
         }
 
         .description {
-            color: #777;
-            margin-bottom: 25px;
+            color: #7b8495;
+            font-size: 14px;
+            line-height: 1.6;
         }
 
+        /* Messages */
+
         .message {
-            padding: 13px 16px;
-            border-radius: 7px;
-            margin-bottom: 20px;
+            padding: 14px 17px;
+            border-radius: 8px;
+            margin-bottom: 22px;
             font-size: 14px;
         }
 
         .success {
             background: #e9f7ed;
             color: #246b38;
+            border: 1px solid #ccebd5;
         }
 
         .error {
             background: #fdebed;
             color: #a32636;
+            border: 1px solid #f5cbd1;
         }
+
+        /* Cards */
 
         .customer-card,
         .edit-card {
-            background: white;
-            padding: 25px;
+            background: #ffffff;
+            padding: 28px;
             border-radius: 12px;
-            box-shadow: 0 2px 10px #00000008;
+            border: 1px solid #e9edf5;
+            box-shadow: 0 3px 15px #14275d08;
             margin-bottom: 25px;
+            width: 100%;
+        }
+
+        .edit-card h3 {
+            color: #14275D;
+            font-size: 19px;
+            margin-bottom: 23px;
+        }
+
+        /* Search */
+
+        .search-heading {
+            margin-bottom: 20px;
+        }
+
+        .search-heading h3 {
+            font-size: 17px;
+            color: #263a61;
         }
 
         .search-form {
             display: flex;
             gap: 10px;
+            width: 100%;
             margin-bottom: 22px;
             flex-wrap: wrap;
         }
@@ -330,42 +413,113 @@ if ($editId > 0) {
         .search-form input {
             flex: 1;
             min-width: 200px;
-            padding: 12px;
-            border: 1px solid #ddd;
-            border-radius: 6px;
+            padding: 13px 15px;
+            border: 1px solid #dce2ed;
+            border-radius: 7px;
             font-size: 14px;
+            outline: none;
+            background: #fff;
+        }
+
+        .search-form input:focus,
+        .form-group input:focus {
+            border-color: #3974D8;
+            box-shadow: 0 0 0 3px #3974D81a;
         }
 
         button,
         .button {
             border: none;
             cursor: pointer;
-            padding: 11px 17px;
-            border-radius: 6px;
-            font-weight: bold;
+            padding: 12px 18px;
+            border-radius: 7px;
+            font-weight: 600;
             font-size: 13px;
             text-decoration: none;
-            display: inline-block;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: 0.2s ease;
         }
 
         .search-button,
         .edit-button,
         .save-button {
-            background: #bd6b83;
+            background: #24499B;
             color: white;
         }
 
         .search-button:hover,
         .edit-button:hover,
         .save-button:hover {
-            background: #a64d68;
+            background: #14275D;
         }
 
         .clear-button,
         .cancel-button {
-            background: #eee;
-            color: #555;
+            background: #edf0f6;
+            color: #526078;
         }
+
+        .clear-button:hover,
+        .cancel-button:hover {
+            background: #e0e5ef;
+        }
+
+        /* Account status */
+
+        .status {
+            display: inline-block;
+            padding: 7px 12px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .status-active {
+            background: #e7f5eb;
+            color: #26713c;
+        }
+
+        .status-inactive {
+            background: #fdebed;
+            color: #a32636;
+        }
+
+        /* Account action buttons */
+
+        .action-buttons {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .activate-button {
+            background: #e7f5eb;
+            color: #26713c;
+        }
+
+        .activate-button:hover {
+            background: #ccebd5;
+        }
+
+        .deactivate-button {
+            background: #fdebed;
+            color: #a32636;
+        }
+
+        .deactivate-button:hover {
+            background: #f5cbd1;
+        }
+
+        .action-form {
+            display: inline-flex;
+            margin: 0;
+        }
+
+        /* Table */
 
         .table-wrapper {
             width: 100%;
@@ -375,108 +529,92 @@ if ($editId > 0) {
         table {
             width: 100%;
             border-collapse: collapse;
-            min-width: 850px;
+            min-width: 950px;
         }
 
         th,
         td {
-            padding: 15px 12px;
+            padding: 17px 15px;
             text-align: left;
-            border-bottom: 1px solid #eee;
-            font-size: 14px;
+            border-bottom: 1px solid #edf0f5;
+            font-size: 13px;
         }
 
         th {
-            background: #fff5f7;
-            color: #a64d68;
+            background: #f4f7fc;
+            color: #24499B;
+            font-weight: 700;
+            white-space: nowrap;
         }
 
         td {
-            color: #555;
+            color: #515d72;
         }
 
-        .status {
+        tbody tr:hover {
+            background: #f9fbff;
+        }
+
+        .role {
             display: inline-block;
-            padding: 6px 10px;
+            padding: 6px 11px;
             border-radius: 20px;
-            font-size: 12px;
-            font-weight: bold;
-        }
-
-        .active {
+            font-size: 11px;
+            font-weight: 700;
             background: #e7f5eb;
             color: #26713c;
         }
 
-        .inactive {
-            background: #fdebed;
-            color: #a32636;
+        .empty {
+            text-align: center;
+            padding: 40px 20px;
+            color: #8b94a5;
+            font-size: 14px;
         }
 
-        .actions {
-            display: flex;
-            gap: 7px;
-            align-items: center;
-        }
-
-        .deactivate-button {
-            background: #f8e6e9;
-            color: #a32636;
-        }
-
-        .activate-button {
-            background: #e7f5eb;
-            color: #26713c;
-        }
-
-        .edit-card h3 {
-            color: #a64d68;
-            margin-bottom: 20px;
-        }
+        /* Edit form */
 
         .edit-fields {
             display: grid;
-            grid-template-columns: repeat(2, minmax(200px, 1fr));
-            gap: 18px;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 20px;
         }
 
         .form-group label {
             display: block;
-            margin-bottom: 7px;
+            margin-bottom: 8px;
             font-size: 13px;
-            font-weight: bold;
-            color: #555;
+            font-weight: 600;
+            color: #47536a;
         }
 
         .form-group input {
             width: 100%;
-            padding: 12px;
-            border: 1px solid #ddd;
-            border-radius: 6px;
+            padding: 13px 14px;
+            border: 1px solid #dce2ed;
+            border-radius: 7px;
             font-size: 14px;
+            outline: none;
         }
 
         .form-actions {
             display: flex;
             gap: 10px;
-            margin-top: 22px;
+            margin-top: 25px;
         }
 
-        .empty {
-            text-align: center;
-            padding: 30px;
-            color: #888;
-        }
+        /* Responsive */
 
-        @media (max-width: 600px) {
+        @media (max-width: 700px) {
+
             header {
-                padding: 18px 5%;
+                padding: 20px;
                 flex-direction: column;
                 align-items: flex-start;
             }
 
             main {
-                padding: 25px 5%;
+                padding: 22px 18px 35px;
             }
 
             .edit-fields {
@@ -485,7 +623,31 @@ if ($editId > 0) {
 
             .customer-card,
             .edit-card {
-                padding: 17px;
+                padding: 20px;
+            }
+
+            .header-links {
+                gap: 8px;
+            }
+        }
+
+        @media (max-width: 480px) {
+
+            .search-form {
+                flex-direction: column;
+            }
+
+            .search-form input {
+                width: 100%;
+            }
+
+            .search-form button,
+            .search-form .button {
+                width: 100%;
+            }
+
+            .form-actions {
+                flex-direction: column;
             }
         }
     </style>
@@ -494,11 +656,9 @@ if ($editId > 0) {
 
 <body>
 
-    <?php require_once __DIR__ . '/../includes/profile-sidebar.php'; ?>
-
     <header>
 
-        <h1>Giftly Admin</h1>
+        <h1>C.L.C. Admin</h1>
 
         <div class="header-links">
 
@@ -516,7 +676,10 @@ if ($editId > 0) {
 
             <span>|</span>
 
-            <a href="../logout.php">Logout</a>
+            <form method="POST" action="../pages/logout/logout.php" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="<?= h($_SESSION['customers_csrf']) ?>">
+    <button type="submit" style="background:none;border:none;color:inherit;cursor:pointer;font:inherit;padding:0;">Logout</button>
+</form>
 
         </div>
 
@@ -524,11 +687,15 @@ if ($editId > 0) {
 
     <main>
 
-        <h2>Manage Customers</h2>
+        <div class="page-heading">
 
-        <p class="description">
-            View and manage registered Giftly customers.
-        </p>
+            <h2>Manage Customers</h2>
+
+            <p class="description">
+                View, edit, activate and deactivate registered C.L.C. customer accounts.
+            </p>
+
+        </div>
 
         <?php if ($success): ?>
             <div class="message success">
@@ -559,17 +726,10 @@ if ($editId > 0) {
                     <div class="edit-fields">
 
                         <div class="form-group">
-                            <label for="first_name">First Name</label>
+                            <label for="full_name">Full Name</label>
 
-                            <input type="text" id="first_name" name="first_name"
-                                value="<?= h($editCustomer['first_name']) ?>" maxlength="60" required>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="last_name">Last Name</label>
-
-                            <input type="text" id="last_name" name="last_name" value="<?= h($editCustomer['last_name']) ?>"
-                                maxlength="60" required>
+                            <input type="text" id="full_name" name="full_name" value="<?= h($editCustomer['full_name']) ?>"
+                                maxlength="150" required>
                         </div>
 
                         <div class="form-group">
@@ -583,7 +743,7 @@ if ($editId > 0) {
                             <label for="phone">Phone Number</label>
 
                             <input type="text" id="phone" name="phone" value="<?= h($editCustomer['phone'] ?? '') ?>"
-                                maxlength="20">
+                                maxlength="30">
                         </div>
 
                     </div>
@@ -608,9 +768,13 @@ if ($editId > 0) {
 
         <section class="customer-card">
 
+            <div class="search-heading">
+                <h3>Customer List</h3>
+            </div>
+
             <form method="GET" action="customers.php" class="search-form">
 
-                <input type="text" name="search" placeholder="Search by customer name or email..."
+                <input type="text" name="search" placeholder="Search by customer name, email or phone..."
                     value="<?= h($search) ?>">
 
                 <button type="submit" class="search-button">
@@ -634,6 +798,7 @@ if ($editId > 0) {
                             <th>Email Address</th>
                             <th>Phone Number</th>
                             <th>Member Since</th>
+                            <th>Account Type</th>
                             <th>Status</th>
                             <th>Actions</th>
                         </tr>
@@ -649,9 +814,7 @@ if ($editId > 0) {
 
                                     <td><?= $index + 1 ?></td>
 
-                                    <td>
-                                        <?= h($customer['first_name'] . ' ' . $customer['last_name']) ?>
-                                    </td>
+                                    <td><?= h($customer['full_name']) ?></td>
 
                                     <td><?= h($customer['email']) ?></td>
 
@@ -666,54 +829,73 @@ if ($editId > 0) {
                                     </td>
 
                                     <td>
+                                        <span class="role">Customer</span>
+                                    </td>
 
-                                        <?php if ((int) $customer['is_active'] === 1): ?>
+                                    <td>
+                                        <?php if ($customer['account_status'] === 'active'): ?>
 
-                                            <span class="status active">Active</span>
+                                            <span class="status status-active">
+                                                Active
+                                            </span>
 
                                         <?php else: ?>
 
-                                            <span class="status inactive">Inactive</span>
+                                            <span class="status status-inactive">
+                                                Inactive
+                                            </span>
 
                                         <?php endif; ?>
-
                                     </td>
 
                                     <td>
 
-                                        <div class="actions">
+                                        <div class="action-buttons">
 
                                             <a class="button edit-button"
                                                 href="customers.php?edit=<?= (int) $customer['user_id'] ?>">
                                                 Edit
                                             </a>
 
-                                            <form method="POST" action="customers.php"
-                                                onsubmit="return confirm('Are you sure you want to change this customer account status?');">
+                                            <?php if ($customer['account_status'] === 'active'): ?>
 
-                                                <input type="hidden" name="csrf_token"
-                                                    value="<?= h($_SESSION['customers_csrf']) ?>">
+                                                <form method="POST" action="customers.php" class="action-form"
+                                                    onsubmit="return confirm('Are you sure you want to deactivate this customer account?');">
 
-                                                <input type="hidden" name="customer_id"
-                                                    value="<?= (int) $customer['user_id'] ?>">
+                                                    <input type="hidden" name="csrf_token"
+                                                        value="<?= h($_SESSION['customers_csrf']) ?>">
 
-                                                <input type="hidden" name="action" value="toggle_status">
+                                                    <input type="hidden" name="customer_id"
+                                                        value="<?= (int) $customer['user_id'] ?>">
 
-                                                <?php if ((int) $customer['is_active'] === 1): ?>
+                                                    <input type="hidden" name="action" value="deactivate">
 
                                                     <button type="submit" class="deactivate-button">
                                                         Deactivate
                                                     </button>
 
-                                                <?php else: ?>
+                                                </form>
+
+                                            <?php else: ?>
+
+                                                <form method="POST" action="customers.php" class="action-form"
+                                                    onsubmit="return confirm('Are you sure you want to reactivate this customer account?');">
+
+                                                    <input type="hidden" name="csrf_token"
+                                                        value="<?= h($_SESSION['customers_csrf']) ?>">
+
+                                                    <input type="hidden" name="customer_id"
+                                                        value="<?= (int) $customer['user_id'] ?>">
+
+                                                    <input type="hidden" name="action" value="activate">
 
                                                     <button type="submit" class="activate-button">
-                                                        Reactivate
+                                                        Activate
                                                     </button>
 
-                                                <?php endif; ?>
+                                                </form>
 
-                                            </form>
+                                            <?php endif; ?>
 
                                         </div>
 
@@ -726,7 +908,7 @@ if ($editId > 0) {
                         <?php else: ?>
 
                             <tr>
-                                <td colspan="7" class="empty">
+                                <td colspan="8" class="empty">
                                     No customers found.
                                 </td>
                             </tr>

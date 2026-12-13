@@ -1,29 +1,48 @@
-﻿
-# Database credentials
-config/db.php
+﻿# Environment variables and secrets
 .env
 .env.*
+!.env.example
+
+# Database credentials and private configuration
+config/db.php
+config/database.php
+config/payment.php
+config/etranpay.php
+config/event_mail.php
+config/google.php
+
+# Database exports and local database files
+*.sql
+*.sql.gz
+*.sqlite
+*.db
+*.dump
 
 # Python temporary files
 __pycache__/
 *.pyc
 
-# Local server and debug files
+# Dependencies (install using Composer)
+vendor/
+
+# Logs and debug files
 *.log
 check_curl.php
 test_admin_password.php
 
-# Large archive
+# Temporary backups
+*.bak
+*.before-*.bak
+
+# Large archives
 assets.zip
 
 # Operating system files
 .DS_Store
 Thumbs.db
+desktop.ini
 
-# Local database credentials
-config/db.php
-config/database.php
-
-# Sensitive configuration and setup files
-config/payment.php
-create_accounts_once.php
+# Accidental files from previous development
+/#/
+/includes/]/
+/how HEAD*/
