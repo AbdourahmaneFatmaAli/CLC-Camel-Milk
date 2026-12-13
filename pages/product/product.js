@@ -1,3 +1,16 @@
+/*
+ * Contribution:
+ * individual: 0%
+ * AI Assistance: 100%
+ *
+ * Implemented the product quantity controls, including increasing
+ * and decreasing quantities, enforcing minimum and maximum limits,
+ * validating manually entered quantities, and updating button states.
+ *
+ * Also implemented add-to-cart form validation and submission
+ * feedback to prevent invalid quantities and duplicate submissions.
+ */
+
 document.addEventListener("DOMContentLoaded", () => {
 
     // PRODUCT QUANTITY CONTROL
