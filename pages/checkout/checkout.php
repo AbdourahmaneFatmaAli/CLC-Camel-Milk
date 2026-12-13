@@ -1,3 +1,14 @@
+/*
+ * Contribution:
+ * individual: 60%
+ * AI Assistance: 40%
+ *
+ * Developed the checkout page, including customer information,
+ * delivery location selection, 
+ * order summary, payment method selection, and policy consent.
+ * AI assistance was used for guidance, code review, styling
+ * improvements,delivery fee calculation, and debugging.
+ */
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
