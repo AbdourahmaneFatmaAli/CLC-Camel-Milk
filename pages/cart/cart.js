@@ -1,3 +1,19 @@
+/*
+
+ * - 70% Individual contribution
+ * - 20% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Defined the shopping cart interaction requirements.
+ * - Integrated the quantity controls into the C.L.C. cart.
+ * - Reviewed and tested the cart interactions.
+ *
+ * AI contribution:
+ * - Assisted with implementing the plus and minus buttons.
+ * - Helped validate product quantities.
+ */
+
+
 
 document.addEventListener("DOMContentLoaded", () => {
 
