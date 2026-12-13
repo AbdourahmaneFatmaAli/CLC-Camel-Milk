@@ -1,3 +1,12 @@
+/*
+ * Contribution:
+ * Individual: 70%
+ * AI Assistance: 30%
+ *
+ * Implemented the event quote request processing system, including
+ * email notification using PHPMailer, 
+ * AI assistance supported the backend implementation and refinement.
+ */
 <?php
 
 declare(strict_types=1);
@@ -14,11 +23,6 @@ function respond(int $statusCode, array $payload): void
     exit;
 }
 
-/*
-|--------------------------------------------------------------------------
-| REQUEST METHOD
-|--------------------------------------------------------------------------
-*/
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     respond(405, [
@@ -27,11 +31,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     ]);
 }
 
-/*
-|--------------------------------------------------------------------------
-| CSRF VALIDATION
-|--------------------------------------------------------------------------
-*/
+
 
 $submittedToken = (string) ($_POST['csrf_token'] ?? '');
 $sessionToken = (string) ($_SESSION['csrf_token'] ?? '');
@@ -46,11 +46,7 @@ if (
     ]);
 }
 
-/*
-|--------------------------------------------------------------------------
-| ADMIN ACCESS RESTRICTION
-|--------------------------------------------------------------------------
-*/
+
 
 if (!empty($_SESSION['admin_id'])) {
     respond(403, [
@@ -59,11 +55,7 @@ if (!empty($_SESSION['admin_id'])) {
     ]);
 }
 
-/*
-|--------------------------------------------------------------------------
-| CUSTOMER NAME
-|--------------------------------------------------------------------------
-*/
+
 
 $isCustomer = !empty($_SESSION['customer_id']);
 
@@ -113,11 +105,7 @@ if ($isCustomer) {
 
 }
 
-/*
-|--------------------------------------------------------------------------
-| FORM DETAILS
-|--------------------------------------------------------------------------
-*/
+
 
 $phone = trim((string) ($_POST['phone'] ?? ''));
 $eventType = trim((string) ($_POST['event_type'] ?? ''));
@@ -125,11 +113,6 @@ $quantity = trim((string) ($_POST['quantity'] ?? ''));
 $eventDate = trim((string) ($_POST['event_date'] ?? ''));
 $message = trim((string) ($_POST['message'] ?? ''));
 
-/*
-|--------------------------------------------------------------------------
-| REQUIRED FIELD VALIDATION
-|--------------------------------------------------------------------------
-*/
 
 if (
     $name === '' ||
@@ -144,11 +127,6 @@ if (
     ]);
 }
 
-/*
-|--------------------------------------------------------------------------
-| FIELD LENGTH VALIDATION
-|--------------------------------------------------------------------------
-*/
 
 if (
     mb_strlen($name) > 150 ||
@@ -163,11 +141,7 @@ if (
     ]);
 }
 
-/*
-|--------------------------------------------------------------------------
-| EVENT DATE VALIDATION
-|--------------------------------------------------------------------------
-*/
+
 
 $date = DateTime::createFromFormat('Y-m-d', $eventDate);
 
@@ -181,16 +155,11 @@ if (
     ]);
 }
 
-/*
-|--------------------------------------------------------------------------
-| SAVE EVENT REQUEST
-|--------------------------------------------------------------------------
-*/
+
 
 try {
 
-    // Link the request to the logged-in customer.
-    // Guest requests remain unlinked (NULL).
+   
     $requestUserId = $isCustomer
         ? (int) $_SESSION['customer_id']
         : null;
@@ -223,11 +192,6 @@ try {
     ]);
 }
 
-/*
-|--------------------------------------------------------------------------
-| ADMIN EMAIL NOTIFICATION
-|--------------------------------------------------------------------------
-*/
 
 $emailStatus = 'Not configured';
 $emailError = null;
@@ -316,11 +280,7 @@ if ($mailSettingsReady && is_file($autoloadPath)) {
     $emailError = 'PHPMailer is not installed. Run composer require phpmailer/phpmailer.';
 }
 
-/*
-|--------------------------------------------------------------------------
-| UPDATE EMAIL STATUS
-|--------------------------------------------------------------------------
-*/
+
 
 try {
 
@@ -341,11 +301,6 @@ try {
     error_log('CLC event quote email status update error: ' . $e->getMessage());
 }
 
-/*
-|--------------------------------------------------------------------------
-| SUCCESS RESPONSE
-|--------------------------------------------------------------------------
-*/
 
 respond(200, [
     'success' => true,
