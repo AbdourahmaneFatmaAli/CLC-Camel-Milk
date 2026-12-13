@@ -879,7 +879,7 @@ foreach ($cartItems as $item) {
 
                                 <div class="item-controls">
 
-                                    <form method="POST" action="cart_action.php">
+                                    <form method="POST" action="cart_action.php" class="cart-quantity-form">
 
                                         <input type="hidden" name="action" value="update">
 
