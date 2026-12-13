@@ -1,3 +1,24 @@
+
+/*
+ * AI CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 65% Independent contribution
+ * - 35% AI-assisted contribution
+ *
+ * My contribution:
+ * - Decided what product information the admin page should show.
+ * - Added the options to update stock and product status.
+ * - Added the option to edit and delete products.
+ * - Connected the page to the C.L.C. database.
+ * - Tested the product management features.
+ *
+ * AI-assisted contribution:
+ * - Helped with the page design and CSS styling.
+ * - Helped with PHP code and database debugging.
+ * - Suggested improvements to form validation and security.
+ * - Helped with the product search and responsive design.
+ */
 <?php
 
 require_once __DIR__ . '/../includes/session.php';
