@@ -1,3 +1,23 @@
+/*
+ * CONTRIBUTION DECLARATION
+ *
+ * Estimated contribution:
+ * - 60% Individual contribution
+ * - 40% AI-assisted contribution
+ *
+ * Individual contribution:
+ * - Defined the customer registration requirements.
+ * - Integrated the registration process into the C.L.C. project.
+ * - Reviewed and tested the registration functionality.
+ * -password strength checks and secure password hashing.
+ *
+ * AI contribution:
+ * - Assisted with PHP registration logic.
+ * - Helped implement input validation and CSRF protection.
+ * - Helped prevent duplicate accounts and handle database errors.
+ */
+
+
 <?php
 
 require_once __DIR__ . '/../config/db.php';
@@ -145,8 +165,6 @@ class AuthController
                 return 'Registration could not be completed. Please try again.';
             }
 
-            // 12. Create customer account.
-            // Role and account status are controlled by the server.
             $stmt = $pdo->prepare(
                 "INSERT INTO users
                 (
@@ -167,14 +185,13 @@ class AuthController
                 $passwordHash
             ]);
 
-            // 13. Rotate CSRF token after successful registration.
+      
             $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 
             return true;
 
         } catch (PDOException $e) {
 
-            // Never expose database details to visitors.
             error_log(
                 'C.L.C. registration database error: ' . $e->getMessage()
             );
