@@ -1,3 +1,13 @@
+/*
+ * Contribution:
+ * individual: 0%
+ * AI Assistance: 100%
+ *
+ * AI assistance to display
+ * payment failure messages and provide a link for
+ * customers to retry payment.
+ */
+
 <!DOCTYPE html>
 <html>
 
