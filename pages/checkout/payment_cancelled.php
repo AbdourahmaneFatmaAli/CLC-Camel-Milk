@@ -1,3 +1,13 @@
+/*
+ * Contribution:
+ * individual: 100%
+ *
+ * Handled cancel EtranPay
+ * payments, preserve the pending order status, display an
+ * appropriate message, and redirect the customer to the
+ * order confirmation page.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
