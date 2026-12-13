@@ -1,3 +1,15 @@
+/*
+ * Contribution:
+ * individual: 50%
+ * AI Assistance: 50%
+ *
+ * Implemented the EtranPay payment verification flow,
+ * including order reference validation, payment verification,
+ * success redirection, and error handling.
+ * AI assistance was used for guidance, code generation of some parts,
+ * review, and debugging.
+ */
+
 <?php
 
 require_once __DIR__ . '/../../includes/session.php';
